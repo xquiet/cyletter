@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Archive schema, version 1."""
+
+SCHEMA_VERSION = 1
+APPLICATION_ID = 0x45535044  # "ESPD"
+
+TABLES = """
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE account (
+    id       INTEGER PRIMARY KEY,
+    name     TEXT NOT NULL,
+    kind     TEXT NOT NULL CHECK (kind IN ('imap', 'local')),
+    settings TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE folder (
+    id            INTEGER PRIMARY KEY,
+    account_id    INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    parent_id     INTEGER REFERENCES folder(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    special_use   TEXT,
+    uidvalidity   INTEGER,
+    highestmodseq INTEGER,
+    UNIQUE (account_id, parent_id, name)
+);
+
+CREATE TABLE label (
+    id     INTEGER PRIMARY KEY,
+    name   TEXT NOT NULL UNIQUE,
+    colour TEXT NOT NULL DEFAULT '#808080'
+);
+
+CREATE TABLE message (
+    id          INTEGER PRIMARY KEY,
+    folder_id   INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
+    uid         INTEGER,
+    modseq      INTEGER,
+    rfc822_hash TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    date        INTEGER,
+    subject     TEXT NOT NULL DEFAULT '',
+    sender      TEXT NOT NULL DEFAULT '',
+    recipients  TEXT NOT NULL DEFAULT '',
+    msgid       TEXT,
+    in_reply_to TEXT,
+    flags       TEXT NOT NULL DEFAULT '',
+    label_id    INTEGER REFERENCES label(id) ON DELETE SET NULL,
+    priority    INTEGER NOT NULL DEFAULT 3,
+    preview     TEXT NOT NULL DEFAULT '',
+    has_attach  INTEGER NOT NULL DEFAULT 0,
+    raw_codec   TEXT NOT NULL DEFAULT 'none',
+    raw         BLOB NOT NULL,
+    UNIQUE (folder_id, uid)
+);
+CREATE INDEX message_folder_date ON message(folder_id, date);
+CREATE INDEX message_msgid ON message(msgid);
+CREATE INDEX message_hash ON message(rfc822_hash);
+
+CREATE TABLE pending_op (
+    id         INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    created    INTEGER NOT NULL
+);
+"""
+
+# Derived data: dropped and rebuilt by Archive.reindex(); optional because the
+# distribution's SQLCipher build may lack FTS5.
+FTS = """
+CREATE VIRTUAL TABLE message_fts USING fts5(
+    subject, sender, recipients, body,
+    tokenize='unicode61 remove_diacritics 2'
+);
+"""

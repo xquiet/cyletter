@@ -131,6 +131,22 @@ mail.espedy-blobs/       content-addressed files for objects > N MB (optional)
   STACK-EVALUATION.md). Fallback if packaging fails: bundle our own
   SQLCipher build.
 
+### Implemented key handling (2026-10-18, deviates from draft above)
+
+First code (`espedy/core/store`) uses a **single file, no header/sidecar**:
+SQLCipher random salt (first 16 bytes of the file) + Argon2id(passphrase,
+salt) = raw 256-bit SQLCipher key. KDF parameters are versioned profiles in
+code (`kdf.KDF_PROFILES`, append-only; open tries each). Passphrase change is
+`PRAGMA rekey` (full re-encrypt, new salt), not a re-wrap of a master key.
+Reason: keeps the PST-like single portable file. Cost: changing passphrase on a
+huge archive is slow. Revisit if that hurts (wrapped master key needs a
+plaintext header, which SQLCipher can provide via `cipher_plaintext_header_size`).
+
+**Finding:** Mageia's `sqlcipher`/`python3-sqlcipher3` is built **without
+FTS3/FTS4/FTS5** (`no such module: fts5`). The store detects this and falls
+back to LIKE over subject/sender/recipients/preview. Full-text body search
+needs the Mageia package rebuilt with `-DSQLITE_ENABLE_FTS5`.
+
 ## 5. Sketch of logical model
 
 ```
