@@ -1,0 +1,27 @@
+[tool.poetry]
+name = "espedy"
+version = "0.0.1"
+description = "Eudora-style IMAP/SMTP mail client with an encrypted local archive"
+license = "GPL-3.0-or-later"
+readme = "README.md"
+authors = ["Matteo Pasotti <matteo.pasotti@gmail.com>"]
+packages = [{ include = "espedy" }]
+
+[tool.poetry.dependencies]
+python = ">=3.11"
+python-manatools = ">=0.99.4"
+sqlcipher3 = "*"
+nh3 = "*"
+argon2-cffi = "*"
+cryptography = "*"
+keyring = "*"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "*"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
