@@ -1,0 +1,169 @@
+# espedy local archive — design notes (draft 0.1)
+
+Status: discussion draft. Nothing decided.
+
+## 1. Why a custom archive
+
+Goal: one user-owned file (or small set) holding mail from any account plus
+local-only folders, like Outlook's PST: easy to back up, move, open on another
+machine, keep forever, and independent from any server.
+
+What PST got right: single container, folder tree, offline search, attachments
+inside, portable.
+What PST got wrong: opaque and proprietary, corruption-prone, 2 GB limit in
+old ANSI format, needs repair tool, unreadable without Outlook.
+
+espedy archive must keep the first list and fix the second.
+
+## 2. Requirements
+
+1. **Crash-safe**: power loss mid-write never corrupts older data.
+2. **Open and documented**: spec published, readable by simple tools.
+3. **Lossless**: original RFC 5322 bytes of every message kept verbatim.
+   Parsed headers/index are derived data, rebuildable.
+4. **Fast**: list 100k messages sorted/filtered in well under a second; open
+   archive without full scan.
+5. **Searchable**: full-text index, rebuildable.
+6. **Portable**: byte-order and path independent; same file on Linux,
+   FreeBSD, Windows.
+7. **Exportable**: to mbox, Maildir, .eml tree, and importable from the same
+   (and PST via external tool, later).
+8. **Large**: tens of GB, millions of messages, no 2/4 GB limits.
+9. **Mergeable/syncable**: IMAP state (UIDVALIDITY, UID, MODSEQ) stored per
+   folder so server sync resumes after restart.
+10. **Multi-process safe enough**: single writer, readers allowed; second
+    espedy instance detects lock, no corruption.
+11. **Optional encryption at rest** (v2).
+12. **Versioned**: format version + forward-compat rules + migration path.
+
+## 3. Candidate designs
+
+### A. SQLite database as container ("application file format")
+One `.espedy` file = SQLite DB. Tables: accounts, folders, messages
+(raw blob + parsed columns), attachments (dedup by hash), labels, threads,
+FTS5 virtual table, sync_state.
+- + Crash-safe (WAL/journal), atomic transactions, huge tooling, readable by
+  `sqlite3`, FTS5 built in, stable on-disk format documented by SQLite
+  project, long-term support commitment to 2050.
+- + Fast indexed list queries, trivial schema migration.
+- + Single file, cross-platform, exact PST analogue.
+- - Large blobs inside a DB: file grows, VACUUM costly; incremental blob I/O
+  is OK but not ideal over ~100 MB per attachment.
+- - Single file means whole-file backup tools see one big changing file.
+- Mitigation: store big attachments (> threshold) as external content-addressed
+  files in a sibling `blobs/` dir referenced by hash; archive = DB + blobs dir
+  (or a zip/tar "bundle" form for transport).
+
+### B. Maildir/mbox + sidecar index
+Mail stays as files; SQLite index beside it.
+- + Maximum openness, trivial rsync/backup, no corruption of mail.
+- - Not a single container; many small files (slow on some FS, Windows AV);
+  index and files can drift; labels/flags encoded in filenames; no PST feel.
+
+### C. Own binary container (page-based, B-tree/log-structured, like NDB layer
+of PST)
+- + Total control, could be elegant.
+- - Re-implements a database: crash safety, indexing, FTS, migrations, tools,
+  fuzzing. Large risk and time sink for a mail client. Corruption bugs
+  become our reputation.
+
+### D. Append-only log + index (Git/LMDB-ish)
+Immutable blobs appended to pack files, mutable metadata in small index DB.
+- + Crash-safe by construction for blobs, easy dedupe, good for backup
+  (append-only).
+- - Compaction/GC complexity; two components again.
+
+## 4. Recommendation (to be debated)
+
+**A with spill-over of big blobs** (hybrid A+D-lite):
+
+```
+mail.espedy              SQLite DB (WAL), schema versioned via user_version
+mail.espedy-blobs/       content-addressed files for objects > N MB (optional)
+```
+
+- `PRAGMA application_id` set to an espedy magic, so `file(1)` recognises it.
+- Raw message stored as zstd-compressed blob (or plain, per setting) plus
+  parsed header columns for list view.
+- FTS5 index in same DB, marked derived: `espedy reindex` rebuilds.
+- Export bundle: `.espedy` + blobs packed in one tar/zip for moving.
+- Format spec lives in `docs/FORMAT.md`; tests include corruption/fuzz and
+  crash-injection runs.
+- Why not C: SQLite already solved the hard part; our value is mail UX, not
+  storage engines. The "PST-inspired" feel (single portable file, folder tree,
+  everything inside) is kept, the PST failure modes are not.
+
+## 4b. Decisions (2026-10-17)
+
+- **DECIDED:** SQLite is the container.
+- **DECIDED:** one standard *profile archive* per profile (cache + local
+  folders), plus **user-created archives** in the identical format. The user
+  can create an empty archive, or export a folder/selection/search result to
+  a new archive, with its own name and passphrase; archives can be attached
+  read-only, opened standalone, imported (merged) into the profile, and
+  exported to mbox/Maildir/eml. One format, one code path: the profile
+  archive is just the default instance.
+- **DECIDED:** encryption at rest in v1 (below).
+
+### Encryption design (draft)
+
+- Engine: **SQLCipher** (Community Edition, BSD-style licence; requires
+  attribution in app/docs). Whole-file page encryption (AES-256), so message
+  bodies, headers, labels *and the FTS index* are all ciphertext. Plain SQLite
+  with app-level blob encryption is rejected: it leaks metadata and the
+  search index.
+- Key: random 256-bit master key per archive, wrapped by a key-encryption key
+  derived from the passphrase with Argon2id (params stored in header). Profile
+  archive may additionally store the wrapped key in the OS keyring for
+  unlock-at-login; user-created archives always ask for their passphrase
+  unless the user opts in. Changing passphrase re-wraps, no re-encrypt.
+- Header (unencrypted, minimal): magic, format version, KDF id and params,
+  salt, wrapped-key blob. Nothing about content.
+- Crypto agility: version + cipher id fields; migration tool to re-key.
+- Memory: keys held in locked memory where the OS allows, zeroed on lock;
+  auto-lock after idle; no plaintext temp files (attachments opened via
+  in-memory or per-session encrypted temp dir wiped on exit).
+- Threat model to write: stolen laptop/backup (covered); malware running as
+  the user while unlocked (not covered); attacker with disk image + weak
+  passphrase (Argon2id cost mitigates, passphrase strength meter).
+- Availability: `sqlcipher3-binary`-style wheels exist for Windows/Linux;
+  FreeBSD needs build from ports/source (**unverified**, spike S2 in
+  STACK-EVALUATION.md). Fallback if packaging fails: bundle our own
+  SQLCipher build.
+
+## 5. Sketch of logical model
+
+```
+account(id, name, kind[imap|local], settings_ref)
+folder(id, account_id, parent_id, name, special_use, uidvalidity,
+       highestmodseq, sync_state)
+message(id, folder_id, uid, rfc822_hash, size, date, subject, from, to,
+        msgid, in_reply_to, thread_id, flags, label_id, priority,
+        preview, has_attach, raw_blob | blob_ref)
+attachment(id, message_id, name, mime, size, hash, blob | blob_ref)
+label(id, name, colour)
+filter(id, account_id, order, rule_json)
+fts(message_id, subject, body, from, to)   -- FTS5, derived
+pending_op(id, account_id, kind, payload, created)   -- offline queue
+```
+
+Local-only folders: `account.kind = local`, no sync fields. Moving a message
+between an IMAP folder and a local folder copies the bytes and, after
+confirmation, removes the server copy.
+
+## 6. Questions for you
+
+1. One archive per profile, or one per account? (PST = one per store; I lean
+   one per profile, accounts as top-level tree nodes.)
+2. Accept SQLite as the container, or do you want a truly custom binary
+   format for the sake of the project?
+3. Is the IMAP mailbox cache the *same* file as the long-term archive, or two
+   things (cache disposable, archive permanent)? Eudora treated local
+   mailboxes as the truth; PST also. I suggest same format, two roles:
+   `cache` (rebuildable from server) and `archive` (authoritative, never
+   auto-pruned).
+4. Encryption at rest needed in v1? (SQLCipher licence/packaging on
+   FreeBSD/Windows is a cost.)
+5. Max sizes you care about (messages, attachments, total)?
+6. Must third-party tools read it? (Favors A, B.)
+7. Import PST from Outlook (libpst) in scope later?
