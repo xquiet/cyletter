@@ -9,7 +9,7 @@ import asyncio
 import os
 import webbrowser
 
-from espedy.core.mime import ComposeError
+from espedy.core.mime import ComposeError, TempFiles, is_risky, safe_name, save_to
 
 from .cli import App, CliError
 from .config import load_accounts
@@ -36,6 +36,8 @@ class MainWindow:
         self._sync_fn = sync_fn or self._default_sync
         self.auto_sync = auto_sync
         self.sync_requested = False
+        self.sync_log = []
+        self.temp = TempFiles()
         self.ui = YUI_ui()
         self.factory = self.ui.widgetFactory()
         if not hasattr(self.factory, "createHtmlView"):
@@ -57,6 +59,7 @@ class MainWindow:
         bar = f.createMenuBar(root)
         file_menu = bar.addMenu("&File")
         self.mi_sync = bar.addItem(file_menu, "&Sync now", icon_name="mail-send-receive")
+        self.mi_report = bar.addItem(file_menu, "Sync &report", icon_name="view-list-text")
         self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
         msg_menu = bar.addMenu("&Message")
         self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
@@ -92,11 +95,20 @@ class MainWindow:
         self.btn_remote = f.createPushButton(opts, "Load &remote content")
         self.btn_remote.setEnabled(False)
         f.createHStretch(opts)
+        att_row = f.createHBox(bottom)
+        self.cmb_att = f.createComboBox(att_row, "Attachments")
+        self.btn_att_save = f.createPushButton(att_row, "Sa&ve...")
+        self.btn_att_open = f.createPushButton(att_row, "&Open")
+        for w in (self.cmb_att, self.btn_att_save, self.btn_att_open):
+            w.setEnabled(False)
         self.view = f.createHtmlView(bottom)
         self.view.setNotify(True)
         self.view.setStretchable(yui.YUIDimension.YD_VERT, True)
         self.status = f.createLabel(root, "Ready")
 
+        split.setStretchable(yui.YUIDimension.YD_HORIZ, True)
+        split.setStretchable(yui.YUIDimension.YD_VERT, True)
+        split.setWeight(yui.YUIDimension.YD_VERT, 100)
         left.setWeight(yui.YUIDimension.YD_HORIZ, 25)
         right.setWeight(yui.YUIDimension.YD_HORIZ, 75)
         top.setWeight(yui.YUIDimension.YD_VERT, 35)
@@ -150,6 +162,7 @@ class MainWindow:
         self.view.setAllowRemote(False)
         self.view.setHtml("")
         self.btn_remote.setEnabled(False)
+        self._fill_attachments(None)
 
     def show_message(self, message_id):
         r = self.vm.open_message(message_id, mark_read=True)
@@ -160,6 +173,64 @@ class MainWindow:
         self.view.setCidResolver(lambda cid: r.cids.get(cid))
         self.view.setHtml(self.vm.body_for_view(r))
         self.btn_remote.setEnabled(bool(self.view.remoteContentBlocked()))
+        self._fill_attachments(r)
+
+    def _fill_attachments(self, rendered):
+        from manatools.aui.yui_common import YItem
+        self.cmb_att.deleteAllItems()
+        atts = rendered.attachments if rendered is not None else []
+        labels = self.vm.attachment_labels(rendered) if atts else []
+        self.cmb_att.addItems([YItem(lbl) for lbl in labels])
+        for w in (self.cmb_att, self.btn_att_save, self.btn_att_open):
+            w.setEnabled(bool(atts))
+
+    def _selected_attachment(self):
+        if self.current_rendered is None or not self.current_rendered.attachments:
+            return None
+        sel = self.cmb_att.selectedItem()
+        labels = self.vm.attachment_labels(self.current_rendered)
+        idx = labels.index(sel.label()) if sel is not None and sel.label() in labels else 0
+        return self.current_rendered.attachments[idx]
+
+    def save_attachment(self):
+        att = self._selected_attachment()
+        if att is None:
+            return
+        path = self.ui.app().askForSaveFileName(safe_name(att.name), "*",
+                                                "Save attachment")
+        if not path:
+            return
+        try:
+            save_to(att, path)
+            self.set_status("saved %s" % path)
+        except OSError as exc:
+            self.set_status("cannot save: %s" % exc)
+
+    def open_attachment(self):
+        att = self._selected_attachment()
+        if att is None:
+            return
+        if is_risky(att.name) and not self._popup(
+                "'%s' can run code or scripts when opened.\n\nOnly open it if "
+                "you trust the sender. Open anyway?" % att.name, "&Open anyway"):
+            return
+        try:
+            path = self.temp.write(att)
+        except OSError as exc:
+            self.set_status("cannot open: %s" % exc)
+            return
+        if not self._open_file(path):
+            self.set_status("no application could open %s" % att.name)
+
+    @staticmethod
+    def _open_file(path):
+        import subprocess
+        try:
+            subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            return True
+        except OSError:
+            return False
 
     def set_status(self, text):
         self.status.setText(text)
@@ -167,6 +238,7 @@ class MainWindow:
     # -- popups ------------------------------------------------------------
 
     def _popup(self, message, ok="&OK", cancel="&Cancel", password=False):
+        """cancel=None makes an information box with a single button."""
         """Return the entered text (password) / True (confirm) or None."""
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
@@ -175,7 +247,7 @@ class MainWindow:
         field = f.createPasswordField(box, "Passphrase") if password else None
         row = f.createHBox(box)
         b_ok = f.createPushButton(row, ok)
-        b_cancel = f.createPushButton(row, cancel)
+        b_cancel = f.createPushButton(row, cancel) if cancel else None
         result = None
         while True:
             ev = dlg.waitForEvent()
@@ -185,7 +257,7 @@ class MainWindow:
                 if ev.widget() == b_ok:
                     result = field.value() if field is not None else True
                     break
-                if ev.widget() == b_cancel:
+                if b_cancel is not None and ev.widget() == b_cancel:
                     break
         dlg.destroy()
         return result
@@ -200,9 +272,14 @@ class MainWindow:
     # -- sync --------------------------------------------------------------
 
     def _default_sync(self):
+        log = []
         quiet = App(self.app.paths, self.app.secrets,
-                    prompt=lambda _p: self.passphrase, out=lambda *_a: None)
-        asyncio.run(quiet.sync())
+                    prompt=lambda _p: self.passphrase,
+                    out=lambda *a: log.append(" ".join(str(x) for x in a)))
+        try:
+            asyncio.run(quiet.sync())
+        finally:
+            self.sync_log = log
 
     def after_change(self, text):
         """A local action was queued: refresh the list and ask for a sync."""
@@ -338,7 +415,13 @@ class MainWindow:
     def poll_sync(self):
         if self.runner.done.is_set():
             self.runner.done.clear()
-            self.set_status(self.runner.status)
+            problems = [l for l in self.sync_log if any(
+                k in l for k in ("FAILED", "dropped", "deferred", "warning"))]
+            note = self.runner.status
+            if problems:
+                note += "; %d problem(s), see File > Sync report" % len(problems)
+            outbox = self.vm.outbox_summary()
+            self.set_status(note + ("; outbox: " + outbox if outbox else ""))
             self.reload_tree()
             if self.current_folder is not None:
                 self.show_folder(self.current_folder)
@@ -362,6 +445,9 @@ class MainWindow:
                 return False
             if item is self.mi_sync:
                 self.start_sync()
+            elif item is self.mi_report:
+                text = "\n".join(self.sync_log[-25:]) or "No sync has run yet."
+                self._popup(text, "&Close", cancel=None)
             elif item is self.mi_unread:
                 self.act_on_message("unread")
             elif item is self.mi_read:
@@ -395,6 +481,10 @@ class MainWindow:
                     allow = self.view.allowRemote()
                     self.view.setHtml(self.vm.body_for_view(self.current_rendered))
                     self.view.setAllowRemote(allow)
+            elif w == self.btn_att_save:
+                self.save_attachment()
+            elif w == self.btn_att_open:
+                self.open_attachment()
             elif w == self.btn_remote:
                 self.view.setAllowRemote(True)
                 self.btn_remote.setEnabled(False)
@@ -408,6 +498,7 @@ class MainWindow:
             if not self.handle(self.dlg.waitForEvent(500)):
                 break
         self.dlg.destroy()
+        self.temp.cleanup()
 
 
 def run_gui(app: App):

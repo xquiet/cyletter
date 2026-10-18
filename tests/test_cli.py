@@ -237,3 +237,32 @@ def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
         failed_id = lines[0].split()[0].lstrip("#")
         assert run("outbox", "delete", failed_id, secrets=secrets) == 0
         assert run("outbox", "delete", "99", secrets=secrets) == 1
+
+
+def test_attachments_list_and_save(tmp_path, env, capsys):
+    from email.message import EmailMessage
+    from espedy.core.store import Archive
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    m = EmailMessage()
+    m["Subject"], m["From"] = "files", "z@x.org"
+    m.set_content("see attached")
+    m.add_attachment(b"PDFDATA", maintype="application", subtype="pdf",
+                     filename="../../a.pdf")
+    m.add_attachment(b"MZ", maintype="application", subtype="octet-stream",
+                     filename="setup.exe")
+    with Archive.open(home / "profile.espedy", "archive-pw") as a:
+        acc = a.add_account("x", "local")
+        a.add_message(a.add_folder(acc, "In"), m.as_bytes())
+    lines.clear()
+    assert run("attachments", "1", secrets=secrets) == 0
+    assert "a.pdf" in lines[0] and "[executable content]" not in lines[0]
+    assert "[executable content]" in lines[1]
+    out = tmp_path / "out"
+    out.mkdir()
+    assert run("attachments", "1", "--save", "1", "-d", str(out), secrets=secrets) == 0
+    assert (out / "a.pdf").read_bytes() == b"PDFDATA"          # path stripped
+    assert run("attachments", "1", "--save", "1", "-d", str(out), secrets=secrets) == 1
+    assert "refusing to overwrite" in capsys.readouterr().err
+    assert run("attachments", "1", "--save", "9", secrets=secrets) == 1

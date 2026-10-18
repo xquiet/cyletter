@@ -2,6 +2,7 @@
 """Toolkit-free state behind the main window: tree, list and reading pane."""
 
 import threading
+from email.utils import parseaddr
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -68,7 +69,9 @@ class MailViewModel:
         truncated = len(rows) > LIST_LIMIT
         rows = rows[-LIST_LIMIT:][::-1]
         return [MessageRow(mid, "\\Seen" not in (flags or "").split(),
-                           bool(att), _fmt_date(date), sender, subject,
+                           bool(att), _fmt_date(date),
+                           parseaddr(sender)[0] or parseaddr(sender)[1] or sender,
+                           subject,
                            "\\Flagged" in (flags or "").split())
                 for mid, _uid, date, subject, sender, flags, att in rows], truncated
 
@@ -88,6 +91,13 @@ class MailViewModel:
 
     def delete(self, message_id) -> str:
         return actions.delete_message(self.archive, message_id)
+
+    # -- attachments ---------------------------------------------------------
+
+    @staticmethod
+    def attachment_labels(rendered) -> list[str]:
+        return ["%s (%s, %s)" % (a.name, a.mime, _human(a.size))
+                for a in rendered.attachments]
 
     # -- composing -----------------------------------------------------------
 
@@ -140,6 +150,13 @@ class MailViewModel:
                 "%s (%d KB)" % (a.name, max(1, a.size // 1024))
                 for a in rendered.attachments))
         return "\n".join(lines)
+
+
+def _human(n):
+    for unit in ("B", "KB", "MB"):
+        if n < 1024 or unit == "MB":
+            return "%d %s" % (n, unit) if unit == "B" else "%.1f %s" % (n, unit)
+        n /= 1024
 
 
 class SyncRunner:

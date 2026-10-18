@@ -20,6 +20,7 @@ class Attachment:
     name: str
     mime: str
     size: int
+    data: bytes = field(default=b"", repr=False)
 
 
 @dataclass
@@ -114,7 +115,7 @@ def render_message(raw: bytes) -> RenderedMessage:
             if part.is_attachment() or (part.get_filename() and not cid):
                 data = part.get_payload(decode=True) or b""
                 out.attachments.append(Attachment(
-                    part.get_filename() or "(unnamed)", ctype, len(data)))
+                    part.get_filename() or "(unnamed)", ctype, len(data), data))
     except Exception:
         pass
     return out

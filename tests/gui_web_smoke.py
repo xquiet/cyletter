@@ -122,6 +122,41 @@ def main():
     check("status mentions waiting changes", "waiting for sync" in win.status.value()
           if hasattr(win.status, "value") else True)
 
+    # attachments: list, save, risky-open confirmation, sync report
+    import email.message
+    am = email.message.EmailMessage()
+    am["Subject"], am["From"] = "files", "z@x.org"
+    am.set_content("see attached")
+    am.add_attachment(b"PDFDATA", maintype="application", subtype="pdf", filename="a.pdf")
+    am.add_attachment(b"MZ", maintype="application", subtype="octet-stream", filename="setup.exe")
+    amid = arch.add_message(inbox, am.as_bytes(), uid=9)
+    win.show_folder(inbox)
+    win.show_message(amid)
+    check("attachment combo filled and enabled", win.btn_att_save is not None
+          and len(win.current_rendered.attachments) == 2)
+    out_path = str(tmp / "saved.pdf")
+    win.ui.app().askForSaveFileName = lambda *a, **k: out_path
+    win.save_attachment()
+    check("attachment saved", Path(out_path).read_bytes() == b"PDFDATA")
+    opened_files = []
+    win._open_file = lambda p: opened_files.append(p) or True
+    win.cmb_att.setValue(win.vm.attachment_labels(win.current_rendered)[1])
+    asked = []
+    win._popup = lambda msg, *a, **k: asked.append(msg) or False
+    win.open_attachment()
+    check("risky attachment needs confirmation", len(asked) == 1 and opened_files == [], asked)
+    win._popup = lambda msg, *a, **k: True
+    win.open_attachment()
+    check("confirmed open writes private temp copy", len(opened_files) == 1
+          and Path(opened_files[0]).read_bytes() == b"MZ")
+    win.sync_log = ["  outbox #1 FAILED: 550 no such user", "  INBOX +0 -0 ~0"]
+    shown = []
+    win._popup = lambda msg, *a, **k: shown.append((msg, k)) or True
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_report})())
+    check("sync report shows problems", shown and "FAILED" in shown[0][0], shown)
+    win.temp.cleanup()
+
     # composing: a reply draft is prepared from the stored mail and queued
     from espedy.app.config import AccountConfig, save_accounts
     save_accounts(app.paths.config_file, [AccountConfig(

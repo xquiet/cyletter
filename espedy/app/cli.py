@@ -272,6 +272,26 @@ class App:
                     ", ".join(i["rcpts"]),
                     "   [%s]" % i["last_error"] if i["last_error"] else ""))
 
+    def attachments(self, message_id, save=None, out_dir=None):
+        from espedy.core.mime import is_risky, safe_name, save_to
+        with self.open_archive() as arch:
+            if arch.message_row(message_id) is None:
+                raise CliError("no such message: %d" % message_id)
+            atts = render_message(arch.raw_message(message_id)).attachments
+            if save is None:
+                for i, a in enumerate(atts, 1):
+                    self.out("%d  %s  (%s, %d bytes)%s" % (
+                        i, a.name, a.mime, a.size,
+                        "  [executable content]" if is_risky(a.name) else ""))
+                return
+            if not 1 <= save <= len(atts):
+                raise CliError("no attachment %d" % save)
+            att = atts[save - 1]
+            target = os.path.join(out_dir or ".", safe_name(att.name))
+            if os.path.lexists(target):
+                raise CliError("refusing to overwrite %s" % target)
+            self.out("saved " + save_to(att, target))
+
     def search(self, text):
         with self.open_archive() as arch:
             for mid in arch.search(text):
@@ -340,6 +360,10 @@ def build_parser():
     ob = sub.add_parser("outbox", help="list/retry/delete queued outgoing mail")
     ob.add_argument("action", nargs="?", choices=("retry", "delete"))
     ob.add_argument("id", nargs="?", type=int)
+    at = sub.add_parser("attachments", help="list or save a message's attachments")
+    at.add_argument("id", type=int)
+    at.add_argument("--save", type=int, metavar="N", help="save attachment number N")
+    at.add_argument("-d", "--dir", help="directory to save into (default: .)")
     se = sub.add_parser("search", help="search stored mail")
     se.add_argument("text")
     return p
@@ -392,6 +416,8 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
         elif args.cmd == "forward":
             app.reply(args.id, args.message, forward_to=args.to,
                       account=args.account)
+        elif args.cmd == "attachments":
+            app.attachments(args.id, args.save, args.dir)
         elif args.cmd == "outbox":
             app.outbox(args.action, args.id)
     except (CliError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
