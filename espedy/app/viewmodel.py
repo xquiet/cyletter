@@ -157,7 +157,8 @@ class MailViewModel:
             rows.append(("Attachments", ", ".join(
                 "%s (%s)" % (a.name, _human(a.size)) for a in rendered.attachments)))
         cells = "".join(
-            '<tr><td style="color:#555;padding-right:10px;vertical-align:top">%s</td>'
+            '<tr><td style="color:#555;padding-right:10px;vertical-align:top;'
+            'width:1%%;white-space:nowrap">%s</td>'
             '<td>%s</td></tr>' % (_html.escape(k), _html.escape(strip_controls(v)))
             for k, v in rows)
         return ('<table style="font-family:sans-serif;font-size:90%%;'
