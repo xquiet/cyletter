@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Boot the main window on the web backend and check what a browser would get.
+
+Run by tests/test_gui_web.py as a subprocess (the web server needs a clean
+process). Exit 0 = pass. Needs a python-manatools with YHtmlView on sys.path.
+"""
+
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+os.environ["MUI_BACKEND"] = "web"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from espedy.app.cli import App                      # noqa: E402
+from espedy.app.config import Paths                 # noqa: E402
+from espedy.app.gui import MainWindow               # noqa: E402
+from espedy.app.secrets import MemoryStore          # noqa: E402
+from espedy.core.store import Archive, kdf          # noqa: E402
+
+kdf.KDF_PROFILES[1] = kdf.KdfParams(1, 8, 1)
+FAILS = []
+
+MAIL = (b"From: Ada <ada@x.org>\r\nTo: me@x.org\r\nSubject: Quarterly wumpus\r\n"
+        b"Date: Sat, 17 Oct 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n\r\n"
+        b'<p>Hello <a href="https://example.com/offer">offer</a></p>'
+        b'<script>alert(1)</script><img src="https://track.example/p.gif">'
+        b'<p onclick="x()">tail</p>\r\n')
+
+
+def check(name, cond, detail=""):
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else "  %s" % detail))
+    if not cond:
+        FAILS.append(name)
+
+
+def get(url, headers=None):
+    req = urllib.request.Request(url, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, ""
+
+
+def main():
+    tmp = Path(tempfile.mkdtemp())
+    arch = Archive.create(tmp / "a.espedy", "pw")
+    acc = arch.add_account("home", "imap")
+    inbox = arch.add_folder(acc, "INBOX", remote_name="INBOX")
+    mid = arch.add_message(inbox, MAIL, uid=1)
+    app = App(Paths(tmp / "c.toml", tmp / "a.espedy"), MemoryStore(),
+              prompt=lambda _p: "pw", out=lambda *_a: None)
+    win = MainWindow(app, "pw", arch)
+    opened = []
+    win._popup = lambda msg, *a, **k: opened.append(msg) or False
+
+    threading.Thread(target=win.dlg.open, daemon=True).start()
+    for _ in range(50):
+        if getattr(getattr(win.dlg, "_server", None), "port", 0):
+            break
+        time.sleep(0.1)
+    time.sleep(0.5)
+    base = "http://127.0.0.1:%d" % win.dlg._server.port
+
+    page = get(base + "/")[2]
+    check("page: account and folder in tree", "home" in page and "INBOX" in page)
+
+    win.show_folder(inbox)
+    win.show_message(mid)
+    time.sleep(0.4)
+    page = get(base + "/")[2]
+    src = re.search(r'<iframe[^>]*src="(/htmlview/[^"]+)"', page)
+    check("page: html view iframe", src is not None and 'sandbox=""' in page)
+    check("page: message content not inlined", "track.example" not in page
+          and "alert(1)" not in page)
+    frame = {"Sec-Fetch-Dest": "iframe"}
+    status, headers, doc = get(base + src.group(1), frame)
+    check("doc: served", status == 200, status)
+    check("doc: sanitized", "<script" not in doc and "onclick" not in doc
+          and "track.example" not in doc, doc)
+    check("doc: wumpus-free body text intact", "Hello" in doc and "tail" in doc)
+    check("model: remote blocked and button enabled",
+          win.view.remoteContentBlocked())
+
+    link = re.search(r'href="(/htmlview/[^"]+/link/\d+)"', doc)
+    check("doc: one opaque link", link is not None)
+    get(base + link.group(1), frame)
+    ev = win.dlg.waitForEvent(2000)
+    check("link event reaches window", win.handle(ev) is True and
+          len(opened) == 1 and "https://example.com/offer" in opened[0], opened)
+
+    win.vm.plain_text = True
+    win.view.setHtml(win.vm.body_for_view(win.current_rendered))
+    time.sleep(0.3)
+    page = get(base + "/")[2]
+    src2 = re.search(r'<iframe[^>]*src="(/htmlview/[^"]+)"', page).group(1)
+    doc2 = get(base + src2, frame)[2]
+    check("plain-text mode shows tag-free text", "pre-wrap" in doc2
+          and "Hello offer" in doc2 and "<p>Hello" not in doc2, doc2[-300:])
+
+    print()
+    sys.stdout.flush()
+    if FAILS:
+        print("%d check(s) failed: %s" % (len(FAILS), ", ".join(FAILS)))
+        os._exit(1)
+    print("all checks passed")
+    os._exit(0)
+
+
+main()

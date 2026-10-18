@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Toolkit-free state behind the main window: tree, list and reading pane."""
+
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from espedy.core.mime import RenderedMessage, render_message
+
+LIST_LIMIT = 2000
+
+
+@dataclass
+class FolderNode:
+    label: str
+    folder_id: int | None            # None for account nodes
+    children: list
+
+
+@dataclass
+class MessageRow:
+    message_id: int
+    unread: bool
+    attachment: bool
+    date: str
+    sender: str
+    subject: str
+
+
+def _fmt_date(ts):
+    if not ts:
+        return "-"
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+class MailViewModel:
+    def __init__(self, archive):
+        self.archive = archive
+        self.plain_text = False       # HTML is the default view
+
+    def folder_tree(self) -> list[FolderNode]:
+        roots = []
+        for aid, name, _kind in self.archive.accounts():
+            nodes = {}
+            root = FolderNode(name, None, [])
+            for fid, path, _su, count in self.archive.folder_paths(aid):
+                parts = path.split("/")
+                parent = root
+                for i, part in enumerate(parts):
+                    key = "/".join(parts[:i + 1])
+                    if key not in nodes:
+                        node = FolderNode(part, None, [])
+                        nodes[key] = node
+                        parent.children.append(node)
+                    parent = nodes[key]
+                parent.folder_id = fid
+                if count:
+                    parent.label = "%s (%d)" % (parts[-1], count)
+            roots.append(root)
+        return roots
+
+    def messages(self, folder_id) -> tuple[list[MessageRow], bool]:
+        """Newest first; second value tells whether the list was truncated."""
+        rows = self.archive.list_messages(folder_id)
+        truncated = len(rows) > LIST_LIMIT
+        rows = rows[-LIST_LIMIT:][::-1]
+        return [MessageRow(mid, "\\Seen" not in (flags or "").split(),
+                           bool(att), _fmt_date(date), sender, subject)
+                for mid, _uid, date, subject, sender, flags, att in rows], truncated
+
+    def open_message(self, message_id) -> RenderedMessage:
+        return render_message(self.archive.raw_message(message_id))
+
+    def body_for_view(self, rendered: RenderedMessage) -> str:
+        from espedy.core.mime.render import text_to_html
+        return text_to_html(rendered.text) if self.plain_text else rendered.html
+
+    @staticmethod
+    def headers_text(rendered: RenderedMessage) -> str:
+        lines = ["From: %s" % rendered.sender, "To: %s" % rendered.to]
+        if rendered.cc:
+            lines.append("Cc: %s" % rendered.cc)
+        lines += ["Date: %s" % rendered.date, "Subject: %s" % rendered.subject]
+        if rendered.attachments:
+            lines.append("Attachments: " + ", ".join(
+                "%s (%d KB)" % (a.name, max(1, a.size // 1024))
+                for a in rendered.attachments))
+        return "\n".join(lines)
+
+
+class SyncRunner:
+    """Run an arbitrary sync callable on a worker thread; poll from the UI."""
+
+    def __init__(self):
+        self._thread = None
+        self.status = ""
+        self.error = None
+        self.done = threading.Event()
+
+    @property
+    def running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, fn):
+        if self.running:
+            return False
+        self.done.clear()
+        self.error = None
+        self.status = "syncing..."
+
+        def work():
+            try:
+                fn()
+                self.status = "sync finished"
+            except Exception as exc:    # shown in the status line
+                self.error = exc
+                self.status = "sync failed: %s" % exc
+            finally:
+                self.done.set()
+
+        self._thread = threading.Thread(target=work, daemon=True)
+        self._thread.start()
+        return True

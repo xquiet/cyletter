@@ -183,6 +183,7 @@ def build_parser():
     asub.add_parser("list")
     s = sub.add_parser("sync", help="download mail")
     s.add_argument("accounts", nargs="*")
+    sub.add_parser("gui", help="open the graphical client (python-manatools)")
     sub.add_parser("folders", help="list folders with message counts")
     l = sub.add_parser("list", help="list messages in a folder")
     l.add_argument("folder", help="folder id or path, e.g. INBOX")
@@ -213,6 +214,9 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
                 app.account_list()
         elif args.cmd == "sync":
             asyncio.run(app.sync(args.accounts))
+        elif args.cmd == "gui":
+            from .gui import run_gui
+            run_gui(app)
         elif args.cmd == "folders":
             app.folders()
         elif args.cmd == "list":

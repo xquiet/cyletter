@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Main window on python-manatools: folders, message list, HTML reading pane.
+
+Needs a python-manatools that provides createHtmlView (YHtmlView). The window
+is a thin shell over MailViewModel; all decisions live there.
+"""
+
+import asyncio
+import os
+import webbrowser
+
+from .cli import App, CliError
+from .viewmodel import MailViewModel, SyncRunner
+
+SAFE_LINK_SCHEMES = ("http://", "https://", "mailto:")
+
+
+def _import_aui():
+    from manatools.aui.yui import YUI, YUI_ui
+    import manatools.aui.yui_common as yui
+    return YUI, YUI_ui, yui
+
+
+class MainWindow:
+    def __init__(self, app: App, passphrase: str, archive, vm=None,
+                 sync_fn=None):
+        YUI, YUI_ui, yui = _import_aui()
+        self.yui = yui
+        self.app = app
+        self.passphrase = passphrase
+        self.vm = vm or MailViewModel(archive)
+        self.runner = SyncRunner()
+        self._sync_fn = sync_fn or self._default_sync
+        self.ui = YUI_ui()
+        self.factory = self.ui.widgetFactory()
+        if not hasattr(self.factory, "createHtmlView"):
+            raise CliError("this python-manatools has no YHtmlView; use the "
+                           "htmlview branch (set PYTHONPATH)")
+        self.current_folder = None
+        self.current_rendered = None
+        self._build()
+
+    # -- construction ------------------------------------------------------
+
+    def _build(self):
+        yui, f = self.yui, self.factory
+        self.ui.app().setApplicationTitle("espedy")
+        self.dlg = f.createMainDialog()
+        root = f.createVBox(self.dlg)
+
+        bar = f.createMenuBar(root)
+        file_menu = bar.addMenu("&File")
+        self.mi_sync = bar.addItem(file_menu, "&Sync now", icon_name="mail-send-receive")
+        self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
+
+        split = f.createPaned(root, yui.YUIDimension.YD_HORIZ)
+        left = f.createVBox(split)
+        self.tree = f.createTree(left, "Folders")
+        self.tree.setNotify(True)
+
+        right = f.createPaned(split, yui.YUIDimension.YD_VERT)
+        top = f.createVBox(right)
+        header = yui.YTableHeader()
+        header.addColumn("")
+        header.addColumn("Date")
+        header.addColumn("From")
+        header.addColumn("Subject")
+        self.table = f.createTable(top, header, False)
+        self.table.setNotify(True)
+
+        bottom = f.createVBox(right)
+        self.headers = f.createLabel(bottom, "", isOutputField=True)
+        opts = f.createHBox(bottom)
+        self.chk_plain = f.createCheckBox(opts, "Plain text", False)
+        self.chk_plain.setNotify(True)
+        self.btn_remote = f.createPushButton(opts, "Load &remote content")
+        self.btn_remote.setEnabled(False)
+        f.createHStretch(opts)
+        self.view = f.createHtmlView(bottom)
+        self.view.setNotify(True)
+        self.view.setStretchable(yui.YUIDimension.YD_VERT, True)
+        self.status = f.createLabel(root, "Ready")
+
+        left.setWeight(yui.YUIDimension.YD_HORIZ, 25)
+        right.setWeight(yui.YUIDimension.YD_HORIZ, 75)
+        top.setWeight(yui.YUIDimension.YD_VERT, 35)
+        bottom.setWeight(yui.YUIDimension.YD_VERT, 65)
+        self.reload_tree()
+
+    # -- model to widgets --------------------------------------------------
+
+    def reload_tree(self):
+        from manatools.aui.yui_common import YTreeItem
+        self.tree.deleteAllItems()
+
+        def add(node, parent):
+            item = YTreeItem(node.label, parent=parent, is_open=True)
+            item.setData(node.folder_id)
+            for child in node.children:
+                add(child, item)
+            return item
+
+        for root in self.vm.folder_tree():
+            self.tree.addItem(add(root, None))
+
+    def show_folder(self, folder_id):
+        from manatools.aui.yui_common import YTableItem
+        self.current_folder = folder_id
+        rows, truncated = self.vm.messages(folder_id)
+        self.table.deleteAllItems()
+        items = []
+        for r in rows:
+            item = YTableItem("")
+            item.addCells(("N" if r.unread else "") + ("@" if r.attachment else ""),
+                          r.date, r.sender, r.subject)
+            item.setData(r.message_id)
+            items.append(item)
+        self.table.addItems(items)
+        self.set_status("%d message(s)%s" % (
+            len(rows), " (latest %d shown)" % len(rows) if truncated else ""))
+        self.clear_reader()
+
+    def clear_reader(self):
+        self.current_rendered = None
+        self.headers.setText("")
+        self.view.setAllowRemote(False)
+        self.view.setHtml("")
+        self.btn_remote.setEnabled(False)
+
+    def show_message(self, message_id):
+        r = self.vm.open_message(message_id)
+        self.current_rendered = r
+        self.headers.setText(self.vm.headers_text(r))
+        self.view.setAllowRemote(False)
+        self.view.setCidResolver(lambda cid: r.cids.get(cid))
+        self.view.setHtml(self.vm.body_for_view(r))
+        self.btn_remote.setEnabled(bool(self.view.remoteContentBlocked()))
+
+    def set_status(self, text):
+        self.status.setText(text)
+
+    # -- popups ------------------------------------------------------------
+
+    def _popup(self, message, ok="&OK", cancel="&Cancel", password=False):
+        """Return the entered text (password) / True (confirm) or None."""
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, message)
+        field = f.createPasswordField(box, "Passphrase") if password else None
+        row = f.createHBox(box)
+        b_ok = f.createPushButton(row, ok)
+        b_cancel = f.createPushButton(row, cancel)
+        result = None
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() == yui.YEventType.WidgetEvent:
+                if ev.widget() == b_ok:
+                    result = field.value() if field is not None else True
+                    break
+                if ev.widget() == b_cancel:
+                    break
+        dlg.destroy()
+        return result
+
+    def open_link(self, url):
+        if not url or not url.lower().startswith(SAFE_LINK_SCHEMES):
+            self.set_status("blocked link with unsupported scheme")
+            return
+        if self._popup("Open this link in your browser?\n\n%s" % url, "&Open"):
+            webbrowser.open(url)
+
+    # -- sync --------------------------------------------------------------
+
+    def _default_sync(self):
+        quiet = App(self.app.paths, self.app.secrets,
+                    prompt=lambda _p: self.passphrase, out=lambda *_a: None)
+        asyncio.run(quiet.sync())
+
+    def start_sync(self):
+        if self.runner.start(self._sync_fn):
+            self.set_status("syncing...")
+
+    def poll_sync(self):
+        if self.runner.done.is_set():
+            self.runner.done.clear()
+            self.set_status(self.runner.status)
+            self.reload_tree()
+            if self.current_folder is not None:
+                self.show_folder(self.current_folder)
+
+    # -- event loop --------------------------------------------------------
+
+    def handle(self, ev):
+        """Process one event; return False to quit."""
+        yui = self.yui
+        et = ev.eventType()
+        if et == yui.YEventType.CancelEvent:
+            return False
+        if et == yui.YEventType.TimeoutEvent:
+            self.poll_sync()
+        elif et == yui.YEventType.MenuEvent:
+            item = ev.item()
+            if item is self.mi_quit:
+                return False
+            if item is self.mi_sync:
+                self.start_sync()
+        elif et == yui.YEventType.WidgetEvent:
+            w = ev.widget()
+            if w == self.tree:
+                sel = self.tree.selectedItem()
+                if sel is not None and sel.data() is not None:
+                    self.show_folder(sel.data())
+            elif w == self.table:
+                sel = self.table.selectedItem()
+                if sel is not None and sel.data() is not None:
+                    self.show_message(sel.data())
+            elif w == self.chk_plain:
+                self.vm.plain_text = (self.chk_plain.value()
+                                      == yui.YCheckBoxState.YCheckBox_on)
+                if self.current_rendered is not None:
+                    allow = self.view.allowRemote()
+                    self.view.setHtml(self.vm.body_for_view(self.current_rendered))
+                    self.view.setAllowRemote(allow)
+            elif w == self.btn_remote:
+                self.view.setAllowRemote(True)
+                self.btn_remote.setEnabled(False)
+            elif w == self.view:
+                self.open_link(self.view.lastActivatedUrl())
+        return True
+
+    def run(self):
+        self.dlg.open()
+        while True:
+            if not self.handle(self.dlg.waitForEvent(500)):
+                break
+        self.dlg.destroy()
+
+
+def run_gui(app: App):
+    """Entry point for ``espedy gui``."""
+    from espedy.core.store import Archive, WrongPassphrase
+    if not app.paths.archive.exists():
+        raise CliError("no archive; run 'espedy init' first")
+    _, YUI_ui, yui = _import_aui()
+    passphrase = os.environ.get("ESPEDY_PASSPHRASE") or app.secrets.get("archive")
+    if passphrase is None:
+        probe = MainWindowPrompt()
+        passphrase = probe.ask()
+        if passphrase is None:
+            return
+    try:
+        archive = Archive.open(app.paths.archive, passphrase)
+    except WrongPassphrase:
+        raise CliError("wrong passphrase") from None
+    try:
+        MainWindow(app, passphrase, archive).run()
+    finally:
+        archive.close()
+
+
+class MainWindowPrompt:
+    """Passphrase prompt shown before the main window exists."""
+
+    def ask(self):
+        YUI, YUI_ui, yui = _import_aui()
+        f = YUI_ui().widgetFactory()
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, "Archive passphrase")
+        field = f.createPasswordField(box, "Passphrase")
+        row = f.createHBox(box)
+        ok = f.createPushButton(row, "&OK")
+        cancel = f.createPushButton(row, "&Cancel")
+        value = None
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() == yui.YEventType.WidgetEvent:
+                if ev.widget() == ok:
+                    value = field.value() or None
+                    break
+                if ev.widget() == cancel:
+                    break
+        dlg.destroy()
+        return value

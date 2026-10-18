@@ -14,3 +14,15 @@ Status: specification phase.
 - [Stack evaluation](docs/STACK-EVALUATION.md)
 
 Licence: GPL-3.0-or-later (see `LICENSE`).
+
+## Try it (development)
+
+```
+python -m espedy init
+python -m espedy account add home --host imap.example.org --user me
+python -m espedy sync
+python -m espedy gui      # needs python-manatools with YHtmlView (htmlview branch)
+```
+
+GUI backend follows `MUI_BACKEND` (`qt`, `gtk`, `ncurses`, `web`).
+Put a python-manatools checkout that has `YHtmlView` on `PYTHONPATH`.
