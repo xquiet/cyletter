@@ -14,8 +14,7 @@ MAX_DEPTH = 32
 MAX_UIDS = 1_000_000
 
 
-class ProtocolError(Exception):
-    pass
+from .errors import ProtocolError  # noqa: E402  (re-exported for callers)
 
 
 @dataclass
@@ -71,10 +70,12 @@ class _Scanner:
         if ch == '"':
             return self._quoted()
         if ch == "\x00":
-            end = self.s.index("\x00", self.i + 1)
-            idx = int(self.s[self.i + 1:end])
+            end = self.s.find("\x00", self.i + 1)
+            body = self.s[self.i + 1:end] if end > 0 else ""
+            if not body.isdigit() or int(body) >= len(self.lit):
+                raise ProtocolError("bad literal marker")
             self.i = end + 1
-            return self.lit[idx]
+            return self.lit[int(body)]
         return self._atom()
 
     def _quoted(self):
@@ -170,6 +171,8 @@ def parse_uid_set(text: str) -> list[int]:
         if not part:
             continue
         lo, _, hi = part.partition(":")
+        if not lo.isdigit() or (hi and not hi.isdigit()):
+            raise ProtocolError("bad uid set: %r" % part[:40])
         a = int(lo)
         b = int(hi) if hi else a
         if a > b:

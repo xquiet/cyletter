@@ -12,6 +12,7 @@ from email import policy
 from email.parser import BytesParser
 
 from espedy.core.imap import ImapClient, ImapError
+from espedy.core.textsafe import strip_controls
 from espedy.core.store import Archive, ArchiveError, WrongPassphrase
 from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
                               make_reply, render_message)
@@ -28,7 +29,10 @@ class CliError(Exception):
 
 class App:
     def __init__(self, paths, secrets, prompt=getpass.getpass, out=print):
-        self.paths, self.secrets, self.prompt, self.out = paths, secrets, prompt, out
+        self.paths, self.secrets, self.prompt = paths, secrets, prompt
+        # Everything printed may come from a hostile mail or server: no terminal
+        # escape sequences or control characters get through.
+        self.out = lambda text="": out(strip_controls(text))
 
     def passphrase(self, confirm=False):
         pw = os.environ.get("ESPEDY_PASSPHRASE")
@@ -422,7 +426,7 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             app.outbox(args.action, args.id)
     except (CliError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
-        print("espedy: %s" % exc, file=sys.stderr)
+        print("espedy: %s" % strip_controls(exc), file=sys.stderr)
         return 1
     return 0
 

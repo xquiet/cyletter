@@ -173,3 +173,60 @@ def test_sent_copy_appended_once_and_never_resent(tmp_path):
         await smtp.stop()
         await imap.stop()
     run(main())
+
+
+def test_smtp_hostname_mismatch_is_rejected(tmp_path):
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)        # cert is for 127.0.0.1 only
+        srv = await FakeSmtpServer(tls=s_ctx).start()
+        sender = SmtpSender("localhost", srv.port, security="tls", ssl_context=c_ctx,
+                            timeout=5)
+        with pytest.raises(SmtpPermanent):
+            await sender.send("a@x.org", ["b@x.org"], b"x")
+        assert srv.messages == []
+        await srv.stop()
+    run(main())
+
+
+@pytest.mark.parametrize("script_name", ["junk greeting", "hangup after DATA",
+                                         "huge reply line", "stall"])
+def test_hostile_smtp_server_fails_cleanly(script_name):
+    from espedy.core.smtp import SmtpError
+
+    async def handle(r, w):
+        if script_name == "junk greeting":
+            w.write(b"\x00\xff garbage without code\r\n")
+        elif script_name == "huge reply line":
+            w.write(b"220 " + b"A" * 200000 + b"\r\n")
+        elif script_name == "stall":
+            await asyncio.sleep(10)
+        else:
+            w.write(b"220 hi\r\n")
+            await w.drain()
+            while True:
+                line = await r.readline()
+                if not line:
+                    return
+                cmd = line.split(b" ")[0].upper()
+                if cmd == b"EHLO":
+                    w.write(b"250 ok\r\n")
+                elif cmd in (b"MAIL", b"RCPT"):
+                    w.write(b"250 ok\r\n")
+                elif cmd == b"DATA":
+                    w.write(b"354 go\r\n")
+                    await w.drain()
+                    w.close()
+                    return
+                await w.drain()
+        await w.drain()
+        w.close()
+
+    async def main():
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        sender = SmtpSender("127.0.0.1", port, security="none", allow_insecure=True,
+                            timeout=1.5)
+        with pytest.raises(SmtpError):          # never another exception type
+            await sender.send("a@x.org", ["b@x.org"], b"Subject: x\r\n\r\nbody\r\n")
+        server.close()
+    run(main())

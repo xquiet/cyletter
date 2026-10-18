@@ -10,12 +10,12 @@ import os
 import webbrowser
 
 from espedy.core.mime import ComposeError, TempFiles, is_risky, safe_name, save_to
+from espedy.core.textsafe import safe_label
+from espedy.core.urls import describe_link
 
 from .cli import App, CliError
 from .config import load_accounts
 from .viewmodel import MailViewModel, SyncRunner
-
-SAFE_LINK_SCHEMES = ("http://", "https://", "mailto:")
 
 
 def _import_aui():
@@ -88,7 +88,6 @@ class MainWindow:
         self.table.setNotify(True)
 
         bottom = f.createVBox(right)
-        self.headers = f.createLabel(bottom, "", isOutputField=True)
         opts = f.createHBox(bottom)
         self.chk_plain = f.createCheckBox(opts, "Plain text", False)
         self.chk_plain.setNotify(True)
@@ -158,7 +157,6 @@ class MainWindow:
     def clear_reader(self):
         self.current_message = None
         self.current_rendered = None
-        self.headers.setText("")
         self.view.setAllowRemote(False)
         self.view.setHtml("")
         self.btn_remote.setEnabled(False)
@@ -168,7 +166,6 @@ class MainWindow:
         r = self.vm.open_message(message_id, mark_read=True)
         self.current_message = message_id
         self.current_rendered = r
-        self.headers.setText(self.vm.headers_text(r))
         self.view.setAllowRemote(False)
         self.view.setCidResolver(lambda cid: r.cids.get(cid))
         self.view.setHtml(self.vm.body_for_view(r))
@@ -212,7 +209,8 @@ class MainWindow:
             return
         if is_risky(att.name) and not self._popup(
                 "'%s' can run code or scripts when opened.\n\nOnly open it if "
-                "you trust the sender. Open anyway?" % att.name, "&Open anyway"):
+                "you trust the sender. Open anyway?" % safe_label(att.name, 80),
+                "&Open anyway"):
             return
         try:
             path = self.temp.write(att)
@@ -233,7 +231,7 @@ class MainWindow:
             return False
 
     def set_status(self, text):
-        self.status.setText(text)
+        self.status.setText(safe_label(text, 500))
 
     # -- popups ------------------------------------------------------------
 
@@ -243,7 +241,8 @@ class MainWindow:
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
-        f.createLabel(box, message)
+        for line in str(message).split("\n"):
+            f.createLabel(box, safe_label(line, 500))
         field = f.createPasswordField(box, "Passphrase") if password else None
         row = f.createHBox(box)
         b_ok = f.createPushButton(row, ok)
@@ -263,11 +262,15 @@ class MainWindow:
         return result
 
     def open_link(self, url):
-        if not url or not url.lower().startswith(SAFE_LINK_SCHEMES):
-            self.set_status("blocked link with unsupported scheme")
+        info = describe_link(url)
+        if not info.openable:
+            self.set_status("blocked a link that cannot be opened safely")
             return
-        if self._popup("Open this link in your browser?\n\n%s" % url, "&Open"):
-            webbrowser.open(url)
+        text = "Open this link in your browser?\n\n%s\n" % info.shown
+        if info.warnings:
+            text += "\nWarning:\n" + "\n".join("- " + w for w in info.warnings)
+        if self._popup(text, "&Open"):
+            webbrowser.open(info.url)
 
     # -- sync --------------------------------------------------------------
 
@@ -340,7 +343,11 @@ class MainWindow:
         if kind != "new" and self.current_message is None:
             self.set_status("select a message first")
             return
-        draft = self.vm.prepare_draft(kind, acc, self.current_message)
+        try:
+            draft = self.vm.prepare_draft(kind, acc, self.current_message)
+        except ComposeError as exc:     # hostile or odd headers in the original
+            self.set_status("cannot prepare a reply: %s" % exc)
+            return
         if self._compose_dialog(draft, acc.name):
             self.set_status("queued for sending; %s" % self.vm.outbox_summary())
             self.sync_requested = self.auto_sync
@@ -350,7 +357,7 @@ class MainWindow:
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
-        f.createLabel(box, "From: %s" % draft.from_addr)
+        f.createLabel(box, safe_label("From: %s" % draft.from_addr))
         to = f.createInputField(box, "To")
         to.setValue(", ".join(draft.to))
         cc = f.createInputField(box, "Cc")

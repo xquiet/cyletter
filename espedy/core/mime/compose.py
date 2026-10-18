@@ -9,7 +9,8 @@ from email import policy
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr
 
-_BAD_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+# Everything str.splitlines() treats as a line break, plus other control codes.
+_BAD_CHARS = re.compile("[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
 _ADDR_RE = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+$")
 MAX_ATTACHMENT = 50 * 1024 * 1024
 
@@ -65,6 +66,15 @@ def _cte(text):
 
 def build_message(draft: Draft):
     """Return ``(raw_bytes, envelope_from, recipients)``."""
+    try:
+        return _build_message(draft)
+    except ComposeError:
+        raise
+    except (ValueError, TypeError, UnicodeError) as exc:   # header policy refusals
+        raise ComposeError("cannot build message: %s" % exc) from exc
+
+
+def _build_message(draft: Draft):
     frm = parse_addresses([draft.from_addr], "From")
     if len(frm) != 1:
         raise ComposeError("exactly one From address required")

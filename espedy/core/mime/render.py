@@ -5,7 +5,9 @@ import html as _html
 import re
 from dataclasses import dataclass, field
 from email import policy
-from email.parser import BytesParser
+from email import policy as _policy
+from email.header import decode_header, make_header
+from email.parser import BytesHeaderParser, BytesParser
 
 MAX_CID_BYTES = 8 * 1024 * 1024
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/jpg", "image/gif",
@@ -40,10 +42,26 @@ class RenderedMessage:
     attachments: list = field(default_factory=list)
 
 
+MAX_HEADER_CHARS = 4096
+
+
 def _hdr(msg, name):
+    """Header text decoded cheaply (compat32 strings); capped in length.
+
+    Structured header parsing (policy.default) is quadratic on address-list
+    bombs, so display headers never go through it.
+    """
     try:
-        v = msg[name]
-        return str(v) if v is not None else ""
+        v = msg.get(name)
+        if v is None:
+            return ""
+        text = " ".join(str(v).split())
+        if "=?" in text:
+            try:
+                text = str(make_header(decode_header(text[:MAX_HEADER_CHARS * 4])))
+            except Exception:
+                pass
+        return text[:MAX_HEADER_CHARS]
     except Exception:
         return ""
 
@@ -82,15 +100,30 @@ def text_to_html(text: str) -> str:
 def render_message(raw: bytes) -> RenderedMessage:
     try:
         msg = BytesParser(policy=policy.default).parsebytes(raw)
+    except Exception:           # RecursionError on absurd nesting, bad input
+        try:
+            msg = BytesHeaderParser(policy=policy.default).parsebytes(raw)
+        except Exception:
+            msg = None
+        note = "(this message is too complex to display safely)"
+        if msg is None:
+            return RenderedMessage(text=note, html=text_to_html(note))
+        hv = BytesHeaderParser(policy=_policy.compat32).parsebytes(raw)
+        out = RenderedMessage(subject=_hdr(hv, "Subject"), sender=_hdr(hv, "From"),
+                              to=_hdr(hv, "To"), cc=_hdr(hv, "Cc"),
+                              date=_hdr(hv, "Date"))
+        out.text, out.html = note, text_to_html(note)
+        return out
+    try:
+        hv = BytesHeaderParser(policy=_policy.compat32).parsebytes(raw)
     except Exception:
-        return RenderedMessage(text="(unparseable message)",
-                               html=text_to_html("(unparseable message)"))
-    out = RenderedMessage(subject=_hdr(msg, "Subject"), sender=_hdr(msg, "From"),
-                          to=_hdr(msg, "To"), cc=_hdr(msg, "Cc"),
-                          date=_hdr(msg, "Date"),
-                          message_id=_hdr(msg, "Message-ID").strip(),
-                          references=" ".join(_hdr(msg, "References").split()),
-                          reply_to=_hdr(msg, "Reply-To"))
+        hv = msg
+    out = RenderedMessage(subject=_hdr(hv, "Subject"), sender=_hdr(hv, "From"),
+                          to=_hdr(hv, "To"), cc=_hdr(hv, "Cc"),
+                          date=_hdr(hv, "Date"),
+                          message_id=_hdr(hv, "Message-ID").strip(),
+                          references=" ".join(_hdr(hv, "References").split()),
+                          reply_to=_hdr(hv, "Reply-To"))
     plain = html = None
     try:
         p = msg.get_body(preferencelist=("plain",))

@@ -3,31 +3,33 @@
 
 import asyncio
 import base64
+import functools
 import re
 import ssl
 from dataclasses import dataclass, field
 
 from . import utf7
-from .parser import (ProtocolError, Response, fetch_dict, parse_response,
-                     parse_uid_set, quote)
+from .errors import (ImapCommandError, ImapError, InsecureConnection,
+                     ProtocolError)
+from .parser import Response, fetch_dict, parse_response, parse_uid_set, quote
 
 MAX_LITERAL = 256 * 1024 * 1024
+MAX_COMMAND_BYTES = 1024 * 1024 * 1024      # all literals of one command
 LINE_LIMIT = 1024 * 1024
 _LITERAL_TAIL = re.compile(rb"\{(\d+)\+?\}$")
 
 
-class ImapError(Exception):
-    pass
-
-
-class ImapCommandError(ImapError):
-    def __init__(self, status, text, code=None):
-        super().__init__("%s %s" % (status, text))
-        self.status, self.text, self.code = status, text, code
-
-
-class InsecureConnection(ImapError):
-    """Credentials refused because the connection is not encrypted."""
+def _guard(fn):
+    """Turn crashes on malformed server data into ProtocolError."""
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await fn(*args, **kwargs)
+        except (ValueError, IndexError, KeyError, TypeError, AttributeError,
+                OverflowError) as exc:
+            raise ProtocolError("malformed server response (%s)" %
+                                type(exc).__name__) from exc
+    return wrapper
 
 
 @dataclass
@@ -79,6 +81,7 @@ class ImapClient:
         self.selected: str | None = None
         self.greeting: Response | None = None
         self.enabled: set[str] = set()
+        self._cmd_bytes = 0
 
     # -- connection --------------------------------------------------------
 
@@ -107,6 +110,10 @@ class ImapClient:
         if "STARTTLS" not in self.capabilities:
             raise InsecureConnection("server does not offer STARTTLS")
         await self.command("STARTTLS")
+        if getattr(self._reader, "_buffer", b""):
+            # Bytes queued behind the STARTTLS reply were sent in clear text; a
+            # man in the middle could use them to inject responses after TLS.
+            raise ProtocolError("unexpected data after STARTTLS reply")
         ctx = self._ctx or ssl.create_default_context()
         await self._writer.start_tls(ctx, server_hostname=self.host)
         self.encrypted = True
@@ -136,7 +143,10 @@ class ImapClient:
         parts, literals = [], []
         wait = self._timeout if first_timeout == "default" else first_timeout
         while True:
-            line = await asyncio.wait_for(self._reader.readline(), wait)
+            try:
+                line = await asyncio.wait_for(self._reader.readline(), wait)
+            except (ValueError, asyncio.LimitOverrunError) as exc:
+                raise ProtocolError("response line too long") from exc
             wait = self._timeout
             if not line.endswith(b"\r\n"):
                 raise ConnectionError("connection closed by server")
@@ -146,10 +156,14 @@ class ImapClient:
             m = _LITERAL_TAIL.search(line)
             if m:
                 n = int(m.group(1))
-                if n > MAX_LITERAL:
+                self._cmd_bytes += n
+                if n > MAX_LITERAL or self._cmd_bytes > MAX_COMMAND_BYTES:
                     raise ProtocolError("literal too large: %d" % n)
-                data = await asyncio.wait_for(
-                    self._reader.readexactly(n), self._timeout)
+                try:
+                    data = await asyncio.wait_for(
+                        self._reader.readexactly(n), self._timeout)
+                except asyncio.IncompleteReadError as exc:
+                    raise ConnectionError("connection closed by server") from exc
                 literals.append(data)
                 parts.append(line[:m.start()].decode("latin-1")
                              + "\x00%d\x00" % (len(literals) - 1))
@@ -177,6 +191,7 @@ class ImapClient:
             return await self._command(name, *args)
 
     async def _command(self, name, *args, on_continuation=None):
+        self._cmd_bytes = 0
         tag = self._next_tag()
         line = "%s %s" % (tag, name)
         untagged: list[Response] = []
@@ -229,6 +244,7 @@ class ImapClient:
 
     # -- session -----------------------------------------------------------
 
+    @_guard
     async def capability(self):
         await self.command("CAPABILITY")
         return self.capabilities
@@ -278,6 +294,7 @@ class ImapClient:
 
     # -- mailboxes ---------------------------------------------------------
 
+    @_guard
     async def list_folders(self, reference="", pattern="*"):
         res = await self.command("LIST", quote(reference) , quote(pattern))
         out = []
@@ -290,6 +307,7 @@ class ImapClient:
                                       [str(a) for a in attrs]))
         return out
 
+    @_guard
     async def select(self, mailbox, *, readonly=False, qresync=None):
         """SELECT/EXAMINE. *qresync* = (uidvalidity, highestmodseq) to resync."""
         raw = utf7.encode(mailbox)
@@ -344,6 +362,7 @@ class ImapClient:
 
     # -- messages ----------------------------------------------------------
 
+    @_guard
     async def uid_search(self, criteria="ALL"):
         res = await self.command("UID SEARCH", criteria)
         uids: list[int] = []
@@ -352,6 +371,7 @@ class ImapClient:
                 uids += [int(x) for x in r.data if isinstance(x, str) and x.isdigit()]
         return uids
 
+    @_guard
     async def uid_fetch(self, uids, items, *, changed_since=None,
                         vanished=False):
         """Return ``{uid: {ITEM: value}}``. *uids* is a set string like "1:*"."""
@@ -389,6 +409,7 @@ class ImapClient:
         await self.uid_store(uids, "+FLAGS", ["\\Deleted"])
         return await self.uid_expunge(uids)
 
+    @_guard
     async def append(self, mailbox, raw: bytes, flags=(), internaldate=None):
         args = [quote(utf7.encode(mailbox))]
         if flags:

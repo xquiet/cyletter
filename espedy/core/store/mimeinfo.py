@@ -12,13 +12,14 @@ import re
 from dataclasses import dataclass
 from email import policy
 from email.header import decode_header, make_header
-from email.parser import BytesParser
+from email.parser import BytesHeaderParser, BytesParser
 from email.utils import parsedate_to_datetime
 
 PREVIEW_CHARS = 200
 MAX_BODY_CHARS = 1_000_000          # indexed text is capped, the raw stays whole
 _TAG_RE = re.compile(r"<[^>]*>")
 _PARSER = BytesParser(policy=policy.compat32)
+_HEADER_PARSER = BytesHeaderParser(policy=policy.compat32)
 
 
 @dataclass
@@ -68,7 +69,10 @@ def _part_text(part):
 
 
 def parse_info(raw: bytes) -> MessageInfo:
-    msg = _PARSER.parsebytes(raw)
+    try:
+        msg = _PARSER.parsebytes(raw)
+    except Exception:           # e.g. RecursionError on absurdly nested multipart
+        msg = _HEADER_PARSER.parsebytes(raw)        # headers only: no recursion
     date = None
     try:
         date = int(parsedate_to_datetime(msg.get("Date", "")).timestamp())

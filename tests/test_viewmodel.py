@@ -60,7 +60,8 @@ def test_open_message_modes(vm):
     mid = vm.archive.list_messages(vm.ids["inbox"])[0][0]
     r = vm.open_message(mid)
     assert "From: s1@x.org" in vm.headers_text(r)
-    assert vm.body_for_view(r) == r.html
+    html_view = vm.body_for_view(r)
+    assert html_view.endswith(r.html) and "<table" in html_view and "s1@x.org" in html_view
     vm.plain_text = True
     assert "pre-wrap" in vm.body_for_view(r)
 
@@ -82,3 +83,12 @@ def test_sync_runner_reports_error_and_success():
     assert not slow.start(lambda: None)        # refuses a second concurrent run
     gate.set()
     slow.done.wait(2)
+
+
+def test_headers_are_escaped_inside_the_view(vm):
+    from espedy.core.mime import render_message
+    r = render_message(b"From: <b>Boss</b> <ceo@x.org>\r\nTo: a@x.org\r\n"
+                       b"Subject: <img src=x onerror=alert(1)>\x1b]0;pwn\x07\r\n\r\nhi")
+    doc = vm.headers_html(r)
+    assert "<b>" not in doc and "<img" not in doc and "\x1b" not in doc
+    assert "&lt;b&gt;Boss" in doc and "&lt;img src=x" in doc

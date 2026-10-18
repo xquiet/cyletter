@@ -266,3 +266,41 @@ def test_attachments_list_and_save(tmp_path, env, capsys):
     assert run("attachments", "1", "--save", "1", "-d", str(out), secrets=secrets) == 1
     assert "refusing to overwrite" in capsys.readouterr().err
     assert run("attachments", "1", "--save", "9", secrets=secrets) == 1
+
+
+def test_terminal_escape_sequences_never_reach_the_terminal(tmp_path, env, capsys):
+    from email.message import EmailMessage
+    from espedy.core.store import Archive
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    m = EmailMessage()
+    m["Subject"] = "hello\x1b[2J\x1b]0;pwned\x07\x1b]52;c;ZXZpbA==\x07"
+    m["From"] = "evil\u202egnp.exe <z@x.org>"
+    m.set_content("body \x1b[31mred\x1b[0m \x9b2J text")
+    m.add_attachment(b"x", maintype="application", subtype="pdf",
+                     filename="a\x1b]0;t\x07.pdf")
+    with Archive.open(home / "profile.espedy", "archive-pw") as a:
+        acc = a.add_account("x\x1b[1m", "local")
+        a.add_message(a.add_folder(acc, "F\x1b[5m"), m.as_bytes())
+    for argv in (("folders",), ("list", "1"), ("show", "1"), ("attachments", "1"),
+                 ("search", "hello")):
+        lines.clear()
+        run(*argv, secrets=secrets)
+        joined = "\n".join(lines)
+        assert "\x1b" not in joined and "\x9b" not in joined and "\u202e" not in joined, argv
+
+
+def test_wrong_password_is_never_printed(tmp_path, env, monkeypatch, capsys):
+    run, lines, home = env
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "hunter2-wrong-password")
+        assert run("init", secrets=secrets) == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), secrets=secrets) == 0
+        assert run("sync", secrets=secrets) == 1
+    seen = capsys.readouterr()
+    assert "hunter2" not in seen.out + seen.err + "\n".join(lines)
+    assert "hunter2" not in (home / "config.toml").read_text()

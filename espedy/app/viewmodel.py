@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Toolkit-free state behind the main window: tree, list and reading pane."""
 
+import html as _html
 import threading
 from email.utils import parseaddr
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from datetime import datetime, timezone
 from espedy.core.mime import (Draft, RenderedMessage, build_message, make_forward,
                               make_reply, render_message)
 from espedy.core.sync import actions
+from espedy.core.textsafe import safe_label, strip_controls
 
 LIST_LIMIT = 2000
 
@@ -96,7 +98,7 @@ class MailViewModel:
 
     @staticmethod
     def attachment_labels(rendered) -> list[str]:
-        return ["%s (%s, %s)" % (a.name, a.mime, _human(a.size))
+        return [safe_label("%s (%s, %s)" % (a.name, a.mime, _human(a.size)), 120)
                 for a in rendered.attachments]
 
     # -- composing -----------------------------------------------------------
@@ -136,8 +138,31 @@ class MailViewModel:
         return len(self.archive.pending_ops())
 
     def body_for_view(self, rendered: RenderedMessage) -> str:
+        """Header block plus body, as one document for the sanitising view.
+
+        Headers are escaped HTML inside the view, not a toolkit label: labels
+        may guess rich text from '<' and a hostile sender could restyle them.
+        """
         from espedy.core.mime.render import text_to_html
-        return text_to_html(rendered.text) if self.plain_text else rendered.html
+        body = text_to_html(rendered.text) if self.plain_text else rendered.html
+        return self.headers_html(rendered) + body
+
+    @staticmethod
+    def headers_html(rendered: RenderedMessage) -> str:
+        rows = [("From", rendered.sender), ("To", rendered.to)]
+        if rendered.cc:
+            rows.append(("Cc", rendered.cc))
+        rows += [("Date", rendered.date), ("Subject", rendered.subject)]
+        if rendered.attachments:
+            rows.append(("Attachments", ", ".join(
+                "%s (%s)" % (a.name, _human(a.size)) for a in rendered.attachments)))
+        cells = "".join(
+            '<tr><td style="color:#555;padding-right:10px;vertical-align:top">%s</td>'
+            '<td>%s</td></tr>' % (_html.escape(k), _html.escape(strip_controls(v)))
+            for k, v in rows)
+        return ('<table style="font-family:sans-serif;font-size:90%%;'
+                'border-bottom:1px solid #ccc;width:100%%;margin-bottom:8px">%s</table>'
+                % cells)
 
     @staticmethod
     def headers_text(rendered: RenderedMessage) -> str:

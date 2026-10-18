@@ -1,8 +1,8 @@
 # espedy
 
-A fast, Eudora-style mail client for IMAP and SMTP over TLS, with an encrypted,
-portable local archive format. Mail only: no groupware suite, no browser
-engine in the app core.
+A classic mail client: simple, working, to read and write mail, security oriented.
+IMAP and SMTP over TLS, an encrypted local archive, no groupware suite and no
+browser engine in the core.
 
 Target: Mageia Linux first. Python + python-manatools. Core library separate
 from GUI.

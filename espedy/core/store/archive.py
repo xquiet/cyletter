@@ -14,6 +14,7 @@ from . import kdf, schema
 from .mimeinfo import parse_info
 
 
+MAX_QUERY_CHARS = 500
 COMPRESS_MIN = 512          # smaller messages are stored as they are
 COMPRESS_LEVEL = 3          # fast: mail text still shrinks to about a third
 COMPRESS_KEEP = 0.9         # keep the compressed form only if at least 10% smaller
@@ -76,6 +77,12 @@ class Archive:
             raise ValueError("role must be 'profile' or 'user'")
         salt = os.urandom(kdf.SALT_BYTES)
         key = kdf.derive_key(passphrase, salt, kdf.KDF_PROFILES[kdf_profile])
+        # Create the file private from the first byte; SQLite gives its -wal and
+        # -shm companions the same mode as the main file.
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            raise ArchiveExists(str(path)) from None
         conn = sqlcipher.connect(str(path))
         try:
             conn.execute("PRAGMA key = \"%s\"" % _raw_key_pragma(key, salt))
@@ -454,14 +461,27 @@ class Archive:
     # -- search ------------------------------------------------------------
 
     def search(self, text, limit=200):
-        """Return message ids matching *text* (FTS5 if present, else LIKE)."""
+        """Return message ids matching *text* (FTS5 if present, else LIKE).
+
+        The query is user input: it is bounded and never reaches SQL as code.
+        """
+        text = str(text)[:MAX_QUERY_CHARS]
+        if not text.strip():
+            return []
+        try:
+            return self._search(text, limit)
+        except sqlcipher.OperationalError:      # e.g. malformed FTS expression
+            return []
+
+    def _search(self, text, limit):
         if self.has_fts:
             phrase = '"%s"' % text.replace('"', '""')
             rows = self._conn.execute(
                 "SELECT rowid FROM message_fts WHERE message_fts MATCH ? "
                 "ORDER BY rank LIMIT ?", (phrase, limit)).fetchall()
         else:
-            like = "%" + text.replace("%", "\\%").replace("_", "\\_") + "%"
+            like = "%" + (text.replace("\\", "\\\\").replace("%", "\\%")
+                          .replace("_", "\\_")) + "%"
             rows = self._conn.execute(
                 "SELECT id FROM message WHERE subject LIKE ? ESCAPE '\\' "
                 "OR sender LIKE ? ESCAPE '\\' OR recipients LIKE ? ESCAPE '\\' "
