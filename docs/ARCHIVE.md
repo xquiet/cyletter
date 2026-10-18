@@ -142,6 +142,10 @@ Reason: keeps the PST-like single portable file. Cost: changing passphrase on a
 huge archive is slow. Revisit if that hurts (wrapped master key needs a
 plaintext header, which SQLCipher can provide via `cipher_plaintext_header_size`).
 
+Messages are stored zlib-compressed per message (`raw_codec`) when that saves at
+least 10%; the raw bytes returned by `raw_message` are always identical to what
+the server sent.
+
 **Finding:** Mageia's `sqlcipher`/`python3-sqlcipher3` is built **without
 FTS3/FTS4/FTS5** (`no such module: fts5`). The store detects this and falls
 back to LIKE over subject/sender/recipients/preview. Full-text body search

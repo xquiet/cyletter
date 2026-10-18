@@ -77,3 +77,23 @@ def test_change_passphrase(tmp_path):
 def test_user_archive_role(tmp_path):
     with Archive.create(tmp_path / "u.espedy", "x", name="Trip", role="user") as a:
         assert (a.meta("role"), a.meta("name")) == ("user", "Trip")
+
+
+def test_compression_is_lossless_and_only_when_it_helps(tmp_path):
+    import os
+    big = b"Subject: big\r\n\r\n" + b"compressible text " * 5000
+    noise = b"Subject: noise\r\n\r\n" + os.urandom(4000)
+    tiny = b"Subject: t\r\n\r\nx"
+    with Archive.create(tmp_path / "c.espedy", "pw") as a:
+        acc = a.add_account("l", "local")
+        f = a.add_folder(acc, "F")
+        ids = [a.add_message(f, m) for m in (big, noise, tiny)]
+        codecs = [r[0] for r in a._conn.execute(
+            "SELECT raw_codec FROM message ORDER BY id")]
+        assert codecs == ["zlib", "none", "none"]
+        stored = a._conn.execute("SELECT length(raw) FROM message WHERE id = ?",
+                                 (ids[0],)).fetchone()[0]
+        assert stored < len(big) // 5
+        assert [a.raw_message(i) for i in ids] == [big, noise, tiny]
+        a.reindex()                                  # must read compressed rows
+        assert a.raw_message(ids[0]) == big

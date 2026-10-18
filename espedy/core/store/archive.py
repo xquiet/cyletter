@@ -4,6 +4,7 @@
 import json
 import os
 import time
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -11,6 +12,28 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from . import kdf, schema
 from .mimeinfo import parse_info
+
+
+COMPRESS_MIN = 512          # smaller messages are stored as they are
+COMPRESS_LEVEL = 3          # fast: mail text still shrinks to about a third
+COMPRESS_KEEP = 0.9         # keep the compressed form only if at least 10% smaller
+
+
+def _pack(raw: bytes):
+    """Return ``(codec, blob)``; compression is lossless and per message."""
+    if len(raw) >= COMPRESS_MIN:
+        packed = zlib.compress(raw, COMPRESS_LEVEL)
+        if len(packed) < len(raw) * COMPRESS_KEEP:
+            return "zlib", packed
+    return "none", raw
+
+
+def _unpack(codec: str, blob) -> bytes:
+    if codec == "none":
+        return bytes(blob)
+    if codec == "zlib":
+        return zlib.decompress(blob)
+    raise ArchiveError("unknown message codec: %s" % codec)
 
 
 class ArchiveError(Exception):
@@ -232,16 +255,17 @@ class Archive:
     def add_message(self, folder_id, raw: bytes, *, uid=None, flags="",
                     modseq=None):
         info = parse_info(raw)
+        codec, blob = _pack(raw)
         with self.transaction():
             cur = self._conn.execute(
                 "INSERT INTO message(folder_id, uid, modseq, rfc822_hash, size, "
                 "date, subject, sender, recipients, msgid, in_reply_to, flags, "
-                "preview, has_attach, raw) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "preview, has_attach, raw_codec, raw) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (folder_id, uid, modseq, info.rfc822_hash, info.size,
                  info.date, info.subject, info.sender, info.recipients,
                  info.msgid, info.in_reply_to, flags, info.preview,
-                 int(info.has_attach), raw))
+                 int(info.has_attach), codec, blob))
             mid = cur.lastrowid
             if self.has_fts:
                 self._conn.execute(
@@ -265,10 +289,11 @@ class Archive:
 
     def raw_message(self, message_id) -> bytes:
         row = self._conn.execute(
-            "SELECT raw FROM message WHERE id = ?", (message_id,)).fetchone()
+            "SELECT raw_codec, raw FROM message WHERE id = ?",
+            (message_id,)).fetchone()
         if row is None:
             raise KeyError(message_id)
-        return bytes(row[0])
+        return _unpack(row[0], row[1])
 
     def delete_message(self, message_id):
         with self.transaction():
@@ -450,9 +475,9 @@ class Archive:
             return
         with self.transaction():
             self._conn.execute("DELETE FROM message_fts")
-            for mid, raw in self._conn.execute(
-                    "SELECT id, raw FROM message").fetchall():
-                info = parse_info(bytes(raw))
+            for mid, codec, raw in self._conn.execute(
+                    "SELECT id, raw_codec, raw FROM message").fetchall():
+                info = parse_info(_unpack(codec, raw))
                 self._conn.execute(
                     "INSERT INTO message_fts(rowid, subject, sender, "
                     "recipients, body) VALUES (?, ?, ?, ?, ?)",

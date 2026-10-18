@@ -1,15 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Derive list-view fields from raw RFC 5322 bytes. Never raises on bad mail."""
+"""Derive list-view fields from raw RFC 5322 bytes. Never raises on bad mail.
+
+Uses the legacy (compat32) parser on purpose: it keeps headers as plain
+strings, which is several times faster than policy.default's structured
+headers, and this runs once per message during sync. Full-fidelity parsing
+for display lives in espedy.core.mime.render.
+"""
 
 import hashlib
 import re
 from dataclasses import dataclass
 from email import policy
+from email.header import decode_header, make_header
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 
 PREVIEW_CHARS = 200
+MAX_BODY_CHARS = 1_000_000          # indexed text is capped, the raw stays whole
 _TAG_RE = re.compile(r"<[^>]*>")
+_PARSER = BytesParser(policy=policy.compat32)
 
 
 @dataclass
@@ -28,32 +37,70 @@ class MessageInfo:
 
 
 def _hdr(msg, name):
+    value = msg.get(name)
+    if value is None:
+        return ""
     try:
-        return str(msg[name]) if msg[name] is not None else ""
+        text = " ".join(str(value).split())
+        if "=?" in text:
+            try:
+                text = str(make_header(decode_header(text)))
+            except Exception:
+                pass
+        return text
     except Exception:
         return ""
 
 
+def _part_text(part):
+    try:
+        payload = part.get_payload(decode=True)
+    except Exception:
+        return ""
+    if not payload:
+        return ""
+    for charset in (part.get_content_charset(), "utf-8"):
+        try:
+            return payload[:MAX_BODY_CHARS * 4].decode(charset or "utf-8", "replace")
+        except (LookupError, TypeError):
+            continue
+    return payload.decode("latin-1")
+
+
 def parse_info(raw: bytes) -> MessageInfo:
-    msg = BytesParser(policy=policy.default).parsebytes(raw)
+    msg = _PARSER.parsebytes(raw)
     date = None
     try:
-        date = int(parsedate_to_datetime(_hdr(msg, "Date")).timestamp())
+        date = int(parsedate_to_datetime(msg.get("Date", "")).timestamp())
     except Exception:
         pass
-    body_text = ""
+
+    plain = html = None
+    has_attach = False
     try:
-        part = msg.get_body(preferencelist=("plain", "html"))
-        if part is not None:
-            body_text = part.get_content()
-            if part.get_content_type() == "text/html":
-                body_text = _TAG_RE.sub(" ", body_text)
+        for part in msg.walk():
+            if part.is_multipart():
+                continue
+            disposition = part.get_content_disposition()
+            if disposition == "attachment" or (
+                    part.get_filename() and part.get("Content-ID") is None):
+                has_attach = True
+                continue
+            ctype = part.get_content_type()
+            if ctype == "text/plain" and plain is None:
+                plain = _part_text(part)
+            elif ctype == "text/html" and html is None:
+                html = _part_text(part)
     except Exception:
         pass
-    try:
-        has_attach = any(True for _ in msg.iter_attachments())
-    except Exception:
-        has_attach = False
+    if plain:
+        body_text = plain
+    elif html:
+        body_text = _TAG_RE.sub(" ", html)
+    else:
+        body_text = ""
+    body_text = body_text[:MAX_BODY_CHARS]
+
     return MessageInfo(
         rfc822_hash=hashlib.sha256(raw).hexdigest(),
         size=len(raw),

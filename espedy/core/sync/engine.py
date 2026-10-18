@@ -137,6 +137,10 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
                 res.flags_changed += _apply_flags(archive, folder_id, uid, d, local)
             else:
                 new_uids.add(uid)
+    elif sel.exists and not local:
+        # Nothing cached yet (first sync or after a reset): one listing is
+        # enough, flags arrive together with each message body.
+        new_uids = set(await client.uid_search("ALL"))
     elif sel.exists:
         server_uids = set(await client.uid_search("ALL"))
         gone = [u for u in local if u not in server_uids]
@@ -151,8 +155,6 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
         for uid, d in flags_now.items():
             if uid in local:
                 res.flags_changed += _apply_flags(archive, folder_id, uid, d, local)
-            else:
-                new_uids.add(uid)
         new_uids |= server_uids - set(local)
     else:
         archive.delete_by_uids(folder_id, list(local))
@@ -161,7 +163,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
 
     # Anything above our highest known UID is new, whatever the path found.
     top = max(local, default=0)
-    if sel.exists:
+    if sel.exists and (local or use_qresync):
         tail = await client.uid_fetch("%d:*" % (top + 1), "UID")
         new_uids |= {u for u in tail if u > top}
     new_uids -= set(local)

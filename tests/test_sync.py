@@ -176,3 +176,15 @@ async def test_empty_mailbox_and_all_deleted(srv, arch, acc, connect):
     res = (await sync_account(arch, acc, c))["INBOX"]
     assert res.removed == 1 and arch.list_messages(fid) == []
     await c.close()
+
+
+@scenario
+async def test_first_sync_skips_flag_listing_passes(srv, arch, acc, connect):
+    for n in range(1, 4):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, only={"INBOX"})
+    first = [l for l in srv.log if "FETCH" in l or "SEARCH" in l]
+    assert not any("1:* (FLAGS" in l for l in first), first      # no listing pass
+    assert sum("BODY.PEEK[]" in l for l in first) == 1
+    await c.close()
