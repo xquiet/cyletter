@@ -71,12 +71,14 @@ class App:
             self.secrets.set("archive", pw)
         self.out("created %s" % self.paths.archive)
 
-    def account_add(self, cfg: AccountConfig, password=None, client_secret=None):
+    def account_add(self, cfg: AccountConfig, password=None, client_secret=None,
+                    tokens=None):
+        """*tokens*: a sign-in already done (the GUI wizard); else done here."""
         cfg.validate()
         accounts = load_accounts(self.paths.config_file)
         if any(a.name == cfg.name for a in accounts):
             raise CliError("account exists: %s" % cfg.name)
-        if cfg.auth == "oauth2":
+        if cfg.auth == "oauth2" and tokens is None:
             tokens = self._oauth_signin(cfg, client_secret)      # nothing saved on failure
         with self.open_archive() as arch:
             arch.add_account(cfg.name, "imap")
@@ -89,11 +91,29 @@ class App:
 
     # -- OAuth2 ------------------------------------------------------------
 
-    def _oauth_signin(self, cfg, client_secret):
+    def _oauth_signin(self, cfg, client_secret, cancel=None):
         from espedy.core.oauth import authorize
         return authorize(cfg.oauth(), cfg.oauth_client_id, client_secret,
                          login_hint=cfg.username, open_url=self.opener,
-                         notify=self.out, ssl_context=self._ssl_context(cfg))
+                         notify=self.out, ssl_context=self._ssl_context(cfg),
+                         cancel=cancel)
+
+    async def check_account(self, cfg, password=None, tokens=None):
+        """Connect and sign in with the given credentials, touching nothing.
+        Returns the server's capability list; raises on any failure."""
+        client = ImapClient(cfg.host, cfg.port, security=cfg.security,
+                            allow_insecure=cfg.allow_insecure,
+                            ssl_context=self._ssl_context(cfg))
+        await client.connect()
+        try:
+            if cfg.auth == "oauth2":
+                await client.authenticate_oauth(cfg.username, tokens.access,
+                                                cfg.oauth().mechanism)
+            else:
+                await client.login(cfg.username, password)
+            return sorted(client.capabilities)
+        finally:
+            await client.logout()
 
     def _save_oauth(self, cfg, tokens, client_secret):
         self.secrets.set("oauth:" + cfg.name, tokens.dumps())

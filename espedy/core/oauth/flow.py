@@ -148,11 +148,12 @@ def _handler_for(cb: _Callback, port):
 
 def authorize(provider, client_id, client_secret, *, login_hint="", open_url,
               notify=print, timeout=300.0, ssl_context=None,
-              clock=time.time) -> TokenSet:
+              clock=time.time, cancel=None) -> TokenSet:
     """Run the browser sign-in and return fresh tokens.
 
     ``open_url(url)`` shows the URL to the user (normally the system browser);
-    the URL is also passed to ``notify`` for headless use.
+    the URL is also passed to ``notify`` for headless use. Setting the
+    ``cancel`` event abandons the wait.
     """
     provider.validate()
     verifier, challenge = pkce_pair()
@@ -180,8 +181,12 @@ def authorize(provider, client_id, client_secret, *, login_hint="", open_url,
             open_url(url)
         except Exception:
             pass                        # the printed URL is the fallback
-        if not cb.done.wait(timeout):
-            raise OAuthError("sign-in timed out")
+        deadline = time.monotonic() + timeout
+        while not cb.done.wait(0.1):
+            if cancel is not None and cancel.is_set():
+                raise OAuthError("sign-in cancelled")
+            if time.monotonic() >= deadline:
+                raise OAuthError("sign-in timed out")
     finally:
         cb.done.set()
         thread.join(2)

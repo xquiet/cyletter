@@ -31,6 +31,9 @@ python -m espedy sync
 python -m espedy gui      # needs python-manatools with YHtmlView (htmlview branch)
 ```
 
+In the GUI, File > Add account... (shown automatically when none exists) fills the
+servers from the address, tests the connection and signs in with a password or OAuth2.
+
 GUI backend follows `MUI_BACKEND` (`qt`, `gtk`, `ncurses`, `web`).
 Put a python-manatools checkout that has `YHtmlView` on `PYTHONPATH`.
 

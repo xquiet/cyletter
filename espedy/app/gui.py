@@ -7,6 +7,7 @@ is a thin shell over MailViewModel; all decisions live there.
 
 import asyncio
 import os
+import threading
 import webbrowser
 
 from espedy.core.mime import ComposeError, TempFiles, is_risky, safe_name, save_to
@@ -60,6 +61,7 @@ class MainWindow:
         file_menu = bar.addMenu("&File")
         self.mi_sync = bar.addItem(file_menu, "&Sync now", icon_name="mail-send-receive")
         self.mi_report = bar.addItem(file_menu, "Sync &report", icon_name="view-list-text")
+        self.mi_addacc = bar.addItem(file_menu, "&Add account...", icon_name="list-add")
         self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
         msg_menu = bar.addMenu("&Message")
         self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
@@ -272,13 +274,190 @@ class MainWindow:
         if self._popup(text, "&Open"):
             webbrowser.open(info.url)
 
+    # -- account wizard ----------------------------------------------------
+
+    SIGN_IN_LABELS = (("Password", "password"), ("Google (OAuth2)", "google"),
+                      ("Microsoft (OAuth2)", "microsoft"))
+    SECURITY_LABELS = ("tls", "starttls")
+
+    def act_add_account(self):
+        """One screen: address, how to sign in, servers. Tests before saving."""
+        from . import accountsetup
+        form, error = accountsetup.AccountForm(), ""
+        while True:
+            form = self._account_dialog(form, error)
+            if form is None:
+                return
+            cfg = accountsetup.to_config(form)         # validated by the dialog
+            tokens = None
+            if cfg.auth == "oauth2":
+                tokens, exc = self._run_blocking(
+                    "Waiting for you to sign in in the browser...",
+                    lambda cancel, log: self._quiet_app(log)._oauth_signin(
+                        cfg, form.oauth_client_secret or None, cancel),
+                    cancellable=True)
+                if exc is not None:
+                    error = "sign-in failed: %s" % exc
+                    continue
+            _caps, exc = self._run_blocking(
+                "Testing the connection to %s..." % cfg.host,
+                lambda cancel, log: asyncio.run(self._quiet_app(log).check_account(
+                    cfg, form.password, tokens)))
+            if exc is not None:
+                error = "connection test failed: %s" % exc
+                continue
+            try:
+                self._quiet_app([]).account_add(
+                    cfg, form.password or None,
+                    (form.oauth_client_secret or "") if cfg.auth == "oauth2" else None,
+                    tokens)
+            except Exception as exc:
+                error = "cannot save the account: %s" % exc
+                continue
+            self.reload_tree()
+            self.set_status("account %s added" % cfg.name)
+            self.sync_requested = self.auto_sync
+            return
+
+    def _account_dialog(self, form, error=""):
+        """Show the setup form; return a validated AccountForm or None."""
+        from manatools.aui.yui_common import YItem
+        from . import accountsetup
+        from .config import ConfigError
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, "Add a mail account")
+        email = f.createInputField(box, "E-mail address")
+        email.setValue(form.email)
+        display = f.createInputField(box, "Your name (shown to recipients)")
+        display.setValue(form.display_name)
+        sign = f.createComboBox(box, "Sign in with")
+        sign.addItems([YItem(lbl, selected=(val == form.sign_in))
+                       for lbl, val in self.SIGN_IN_LABELS])
+        password = f.createPasswordField(box, "Password")
+        password.setValue(form.password)
+        client_id = f.createInputField(box, "OAuth client id (Google/Microsoft)")
+        client_id.setValue(form.oauth_client_id)
+        client_secret = f.createPasswordField(box, "OAuth client secret (if any)")
+        client_secret.setValue(form.oauth_client_secret)
+        imap_host = f.createInputField(box, "IMAP server")
+        imap_host.setValue(form.imap_host)
+        imap_port = f.createIntField(box, "IMAP port", 1, 65535, form.imap_port)
+        imap_sec = f.createComboBox(box, "IMAP security")
+        imap_sec.addItems([YItem(x, selected=(x == form.imap_security))
+                           for x in self.SECURITY_LABELS])
+        smtp_host = f.createInputField(box, "SMTP server")
+        smtp_host.setValue(form.smtp_host)
+        smtp_port = f.createIntField(box, "SMTP port", 1, 65535, form.smtp_port)
+        smtp_sec = f.createComboBox(box, "SMTP security")
+        smtp_sec.addItems([YItem(x, selected=(x == form.smtp_security))
+                           for x in self.SECURITY_LABELS])
+        err = f.createLabel(box, safe_label(error, 300) if error else "")
+        row = f.createHBox(box)
+        b_detect = f.createPushButton(row, "&Detect servers")
+        f.createHStretch(row)
+        b_add = f.createPushButton(row, "&Add")
+        b_cancel = f.createPushButton(row, "&Cancel")
+
+        def sel(combo, labels):
+            item = combo.selectedItem()
+            return labels.get(item.label()) if item is not None else None
+
+        def read():
+            return accountsetup.AccountForm(
+                email=email.value().strip(), display_name=display.value().strip(),
+                sign_in=sel(sign, dict(self.SIGN_IN_LABELS)) or "password",
+                password=password.value(), oauth_client_id=client_id.value().strip(),
+                oauth_client_secret=client_secret.value(),
+                imap_host=imap_host.value().strip(), imap_port=imap_port.value(),
+                imap_security=sel(imap_sec, {x: x for x in self.SECURITY_LABELS}) or "tls",
+                smtp_host=smtp_host.value().strip(), smtp_port=smtp_port.value(),
+                smtp_security=sel(smtp_sec, {x: x for x in self.SECURITY_LABELS})
+                or "starttls")
+
+        def show(g):
+            sign.setValue(dict((v, l) for l, v in self.SIGN_IN_LABELS)[g.sign_in])
+            imap_host.setValue(g.imap_host)
+            imap_port.setValue(g.imap_port)
+            smtp_host.setValue(g.smtp_host)
+            smtp_port.setValue(g.smtp_port)
+
+        result = None
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() != yui.YEventType.WidgetEvent:
+                continue
+            w = ev.widget()
+            if w == b_cancel:
+                break
+            if w == b_detect:
+                g = accountsetup.guess(email.value())
+                if not g.imap_host:
+                    err.setText("enter a valid e-mail address first")
+                    continue
+                show(g)
+                err.setText("servers filled in; check them, then press Add")
+            elif w == b_add:
+                cur = read()
+                try:
+                    accountsetup.to_config(cur)
+                except ConfigError as exc:
+                    err.setText(safe_label(str(exc), 300))
+                    continue
+                result = cur
+                break
+        dlg.destroy()
+        return result
+
+    def _run_blocking(self, message, fn, cancellable=False):
+        """Run ``fn(cancel_event, log)`` in a thread behind a waiting popup.
+        Returns ``(result, error)``; the log lines (e.g. the sign-in URL) are
+        shown in the popup as they appear."""
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, safe_label(message, 300))
+        shown = f.createLabel(box, "")
+        b_cancel = f.createPushButton(f.createHBox(box), "&Cancel")
+        b_cancel.setEnabled(cancellable)
+        out, log, cancel = {}, [], threading.Event()
+
+        def work():
+            try:
+                out["result"] = fn(cancel, log)
+            except BaseException as exc:      # shown to the user, never lost
+                out["error"] = exc
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        last = 0
+        while t.is_alive():
+            ev = dlg.waitForEvent(200)
+            if ev.eventType() == yui.YEventType.CancelEvent or (
+                    ev.eventType() == yui.YEventType.WidgetEvent
+                    and ev.widget() == b_cancel and cancellable):
+                cancel.set()
+            if len(log) != last:
+                last = len(log)
+                shown.setText(safe_label(log[-1], 500))
+        t.join()
+        dlg.destroy()
+        return out.get("result"), out.get("error")
+
     # -- sync --------------------------------------------------------------
+
+    def _quiet_app(self, log):
+        """An App that never prompts on the terminal and logs into *log*."""
+        return App(self.app.paths, self.app.secrets,
+                   prompt=lambda _p: self.passphrase,
+                   out=lambda *a: log.append(" ".join(str(x) for x in a)),
+                   opener=self.app.opener)
 
     def _default_sync(self):
         log = []
-        quiet = App(self.app.paths, self.app.secrets,
-                    prompt=lambda _p: self.passphrase,
-                    out=lambda *a: log.append(" ".join(str(x) for x in a)))
+        quiet = self._quiet_app(log)
         try:
             asyncio.run(quiet.sync())
         finally:
@@ -452,6 +631,8 @@ class MainWindow:
                 return False
             if item is self.mi_sync:
                 self.start_sync()
+            elif item is self.mi_addacc:
+                self.act_add_account()
             elif item is self.mi_report:
                 text = "\n".join(self.sync_log[-25:]) or "No sync has run yet."
                 self._popup(text, "&Close", cancel=None)
@@ -501,6 +682,8 @@ class MainWindow:
 
     def run(self):
         self.dlg.open()
+        if not load_accounts(self.app.paths.config_file):
+            self.act_add_account()
         while True:
             if not self.handle(self.dlg.waitForEvent(500)):
                 break
