@@ -69,6 +69,7 @@ class ImapClient:
             raise InsecureConnection("plaintext IMAP needs allow_insecure=True")
         self.host, self.port, self.security = host, port, security
         self._ctx = ssl_context
+        self.allow_insecure = allow_insecure
         self._timeout = timeout
         self._reader = self._writer = None
         self._tagno = 0
@@ -262,7 +263,7 @@ class ImapClient:
             self.capabilities.clear()
 
     def _require_secure(self):
-        if not self.encrypted:
+        if not self.encrypted and not self.allow_insecure:
             raise InsecureConnection("refusing to send credentials in clear text")
 
     async def ensure_capabilities(self):

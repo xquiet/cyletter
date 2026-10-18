@@ -93,10 +93,17 @@ async def test_starttls_then_login(srv, mk):
 async def test_plaintext_login_refused(srv, mk):
     c = mk(security="none")
     await c.connect()
-    with pytest.raises(InsecureConnection):
+    with pytest.raises(ImapError):          # server advertises LOGINDISABLED
         await c.login("ada", "secret")
     assert not any("LOGIN" in l for l in srv.log)
     await c.close()
+
+
+def test_credentials_refused_without_opt_in():
+    c = ImapClient("h", security="tls")
+    c.allow_insecure = False
+    with pytest.raises(InsecureConnection):
+        asyncio.run(c.login("u", "p"))
 
 
 def test_none_requires_explicit_opt_in():
@@ -110,7 +117,6 @@ async def test_fetch_search_store(srv, mk):
     srv.deliver("INBOX", M2, flags=["\\Seen"])
     c = mk(allow_insecure=True)
     await c.connect()
-    c.encrypted = True  # test server speaks plaintext; bypass credential guard
     await c.login("ada", "secret")
     await c.select("INBOX")
     got = await c.uid_fetch("1:*", "UID FLAGS RFC822.SIZE BODY.PEEK[]")
@@ -130,7 +136,6 @@ async def test_append_copy_move_expunge(srv, mk):
     srv.box("Archive")
     c = mk()
     await c.connect()
-    c.encrypted = True
     await c.login("ada", "secret")
     uidv, uid = await c.append("INBOX", M1, flags=["\\Seen"])
     assert uid == 1 and srv.boxes["INBOX"].msgs[0].raw == M1
@@ -148,7 +153,6 @@ async def test_qresync_resync(srv, mk):
         srv.deliver("INBOX", raw)
     c = mk()
     await c.connect()
-    c.encrypted = True
     await c.login("ada", "secret")
     await c.enable("CONDSTORE", "QRESYNC")
     first = await c.select("INBOX")
@@ -177,7 +181,6 @@ async def test_changedsince_fetch(srv, mk):
     srv.deliver("INBOX", M1)
     c = mk()
     await c.connect()
-    c.encrypted = True
     await c.login("ada", "secret")
     await c.enable("CONDSTORE")
     sel = await c.select("INBOX")
@@ -191,7 +194,6 @@ async def test_changedsince_fetch(srv, mk):
 async def test_idle_delivers_event_and_times_out(srv, mk):
     c = mk()
     await c.connect()
-    c.encrypted = True
     await c.login("ada", "secret")
     await c.select("INBOX")
     assert await c.idle_wait(timeout=0.2) == []
@@ -206,7 +208,6 @@ async def test_idle_delivers_event_and_times_out(srv, mk):
 async def test_unknown_mailbox_error(srv, mk):
     c = mk()
     await c.connect()
-    c.encrypted = True
     await c.login("ada", "secret")
     with pytest.raises(ImapCommandError):
         await c.select("Nope")

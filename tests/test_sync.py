@@ -37,7 +37,6 @@ def scenario(fn):
                 c = ImapClient("127.0.0.1", srv.port, security="none",
                                allow_insecure=True, timeout=5)
                 await c.connect()
-                c.encrypted = True
                 await c.login("ada", "secret")
                 return c
             try:

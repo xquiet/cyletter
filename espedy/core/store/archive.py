@@ -194,6 +194,33 @@ class Archive:
                 "UPDATE folder SET uidvalidity = ?, highestmodseq = ? "
                 "WHERE id = ?", (uidvalidity, highestmodseq, folder_id))
 
+    def accounts(self):
+        return self._conn.execute(
+            "SELECT id, name, kind FROM account ORDER BY id").fetchall()
+
+    def find_account(self, name):
+        row = self._conn.execute(
+            "SELECT id FROM account WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
+    def folder_paths(self, account_id):
+        """Return ``[(folder_id, "A/B", special_use, message_count)]``."""
+        rows = {fid: (parent, name, su) for fid, parent, name, su in
+                self._conn.execute(
+                    "SELECT id, parent_id, name, special_use FROM folder "
+                    "WHERE account_id = ?", (account_id,))}
+        counts = dict(self._conn.execute(
+            "SELECT folder_id, count(*) FROM message GROUP BY folder_id"))
+        out = []
+        for fid, (parent, name, su) in rows.items():
+            parts, cur = [name], parent
+            while cur is not None:
+                cur_parent, cur_name, _ = rows[cur]
+                parts.append(cur_name)
+                cur = cur_parent
+            out.append((fid, "/".join(reversed(parts)), su, counts.get(fid, 0)))
+        return sorted(out, key=lambda r: r[1].lower())
+
     def folders(self, account_id):
         return self._conn.execute(
             "SELECT id, parent_id, name, special_use FROM folder "
@@ -228,6 +255,12 @@ class Archive:
             "SELECT id, uid, date, subject, sender, flags, has_attach "
             "FROM message WHERE folder_id = ? ORDER BY date, id",
             (folder_id,)).fetchall()
+
+    def message_row(self, message_id):
+        return self._conn.execute(
+            "SELECT id, folder_id, uid, date, subject, sender, recipients, "
+            "flags, has_attach FROM message WHERE id = ?",
+            (message_id,)).fetchone()
 
     def raw_message(self, message_id) -> bytes:
         row = self._conn.execute(

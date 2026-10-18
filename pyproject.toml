@@ -7,6 +7,9 @@ readme = "README.md"
 authors = ["Matteo Pasotti <matteo.pasotti@gmail.com>"]
 packages = [{ include = "espedy" }]
 
+[tool.poetry.scripts]
+espedy = "espedy.app.cli:main"
+
 [tool.poetry.dependencies]
 python = ">=3.11"
 python-manatools = ">=0.99.4"
