@@ -238,7 +238,7 @@ class ImapClient:
         if "LOGINDISABLED" in self.capabilities:
             raise ImapError("server has disabled LOGIN")
         res = await self.command("LOGIN", _arg(user), _arg(password))
-        self._after_auth(res)
+        await self._after_auth(res)
 
     async def authenticate(self, mechanism, initial: bytes):
         """SASL with a single client response (PLAIN, XOAUTH2, OAUTHBEARER)."""
@@ -251,16 +251,17 @@ class ImapClient:
             else:
                 res = await self._command(
                     "AUTHENTICATE", mechanism, on_continuation=b64)
-        self._after_auth(res)
+        await self._after_auth(res)
 
     async def authenticate_plain(self, user, password):
         await self.authenticate(
             "PLAIN", b"\x00" + user.encode() + b"\x00" + password.encode())
 
-    def _after_auth(self, res):
+    async def _after_auth(self, res):
+        """Capabilities may change after login; re-ask unless the server told us."""
         if not any(r.kind == "CAPABILITY" for r in res.untagged) \
                 and not (res.code and res.code[0] == "CAPABILITY"):
-            self.capabilities.clear()
+            await self.capability()
 
     def _require_secure(self):
         if not self.encrypted and not self.allow_insecure:
