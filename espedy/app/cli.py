@@ -7,11 +7,13 @@ import getpass
 import os
 import ssl
 import sys
+import webbrowser
 from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 
-from espedy.core.imap import ImapClient, ImapError
+from espedy.core.oauth import OAuthError
+from espedy.core.imap import ImapClient, ImapCommandError, ImapError
 from espedy.core.textsafe import strip_controls
 from espedy.core.store import Archive, ArchiveError, WrongPassphrase
 from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
@@ -28,8 +30,10 @@ class CliError(Exception):
 
 
 class App:
-    def __init__(self, paths, secrets, prompt=getpass.getpass, out=print):
+    def __init__(self, paths, secrets, prompt=getpass.getpass, out=print,
+                 opener=None):
         self.paths, self.secrets, self.prompt = paths, secrets, prompt
+        self.opener = opener or webbrowser.open
         # Everything printed may come from a hostile mail or server: no terminal
         # escape sequences or control characters get through.
         self.out = lambda text="": out(strip_controls(text))
@@ -67,21 +71,79 @@ class App:
             self.secrets.set("archive", pw)
         self.out("created %s" % self.paths.archive)
 
-    def account_add(self, cfg: AccountConfig, password):
+    def account_add(self, cfg: AccountConfig, password=None, client_secret=None):
         cfg.validate()
         accounts = load_accounts(self.paths.config_file)
         if any(a.name == cfg.name for a in accounts):
             raise CliError("account exists: %s" % cfg.name)
+        if cfg.auth == "oauth2":
+            tokens = self._oauth_signin(cfg, client_secret)      # nothing saved on failure
         with self.open_archive() as arch:
             arch.add_account(cfg.name, "imap")
-        self.secrets.set("imap:" + cfg.name, password)
+        if cfg.auth == "oauth2":
+            self._save_oauth(cfg, tokens, client_secret)
+        else:
+            self.secrets.set("imap:" + cfg.name, password)
         save_accounts(self.paths.config_file, accounts + [cfg])
         self.out("added account %s" % cfg.name)
 
+    # -- OAuth2 ------------------------------------------------------------
+
+    def _oauth_signin(self, cfg, client_secret):
+        from espedy.core.oauth import authorize
+        return authorize(cfg.oauth(), cfg.oauth_client_id, client_secret,
+                         login_hint=cfg.username, open_url=self.opener,
+                         notify=self.out, ssl_context=self._ssl_context(cfg))
+
+    def _save_oauth(self, cfg, tokens, client_secret):
+        self.secrets.set("oauth:" + cfg.name, tokens.dumps())
+        if client_secret is not None:
+            if client_secret:
+                self.secrets.set("oauthsecret:" + cfg.name, client_secret)
+            else:
+                self.secrets.delete("oauthsecret:" + cfg.name)
+
+    def account_reauth(self, name, client_secret=None):
+        for acc in load_accounts(self.paths.config_file):
+            if acc.name == name:
+                break
+        else:
+            raise CliError("unknown account: %s" % name)
+        if acc.auth != "oauth2":
+            raise CliError("account %s uses a password" % name)
+        if client_secret is None:
+            client_secret = self.secrets.get("oauthsecret:" + name) or ""
+        self._save_oauth(acc, self._oauth_signin(acc, client_secret), client_secret)
+        self.out("signed in %s" % name)
+
+    def token_manager(self, acc):
+        from espedy.core.oauth import TokenManager
+        return TokenManager(
+            acc.oauth(), acc.oauth_client_id,
+            self.secrets.get("oauthsecret:" + acc.name) or "", self.secrets,
+            "oauth:" + acc.name, ssl_context=self._ssl_context(acc),
+            hint="Run: espedy account reauth %s" % acc.name)
+
+    async def _login(self, client, acc):
+        if acc.auth != "oauth2":
+            password = self.secrets.get("imap:" + acc.name)
+            if password is None:
+                raise CliError("no stored password for %s" % acc.name)
+            return await client.login(acc.username, password)
+        tm, mech = self.token_manager(acc), acc.oauth().mechanism
+        token = await asyncio.to_thread(tm.access_token)
+        try:
+            await client.authenticate_oauth(acc.username, token, mech)
+        except ImapCommandError:
+            # revoked or expired early: one retry with a freshly refreshed token
+            token = await asyncio.to_thread(tm.access_token, True)
+            await client.authenticate_oauth(acc.username, token, mech)
+
     def account_list(self):
         for a in load_accounts(self.paths.config_file):
-            self.out("%s  %s@%s:%d  %s" % (a.name, a.username, a.host, a.port,
-                                           a.security))
+            self.out("%s  %s@%s:%d  %s%s" % (
+                a.name, a.username, a.host, a.port, a.security,
+                "  oauth2/" + a.oauth_provider if a.auth == "oauth2" else ""))
 
     async def sync(self, names=None):
         accounts = load_accounts(self.paths.config_file)
@@ -97,9 +159,6 @@ class App:
                 await self._sync_one(arch, acc)
 
     async def _sync_one(self, arch, acc):
-        password = self.secrets.get("imap:" + acc.name)
-        if password is None:
-            raise CliError("no stored password for %s" % acc.name)
         acc_id = arch.find_account(acc.name)
         if acc_id is None:
             acc_id = arch.add_account(acc.name, "imap")
@@ -111,7 +170,7 @@ class App:
                                                     acc.security))
         await client.connect()
         try:
-            await client.login(acc.username, password)
+            await self._login(client, acc)
             results = await sync_account(arch, acc_id, client)
         finally:
             await client.logout()
@@ -128,6 +187,14 @@ class App:
         if not acc.can_send:
             raise CliError("account %s has no email/smtp_host configured" % acc.name)
         user = acc.smtp_username or acc.username
+        if acc.auth == "oauth2":
+            prov = acc.oauth()
+            return SmtpSender(acc.smtp_host, acc.smtp_port,
+                              security=acc.smtp_security, username=user,
+                              ssl_context=self._ssl_context(acc),
+                              token_provider=self.token_manager(acc).access_token,
+                              oauth_mechanism=prov.mechanism,
+                              saves_sent_copy=prov.saves_sent_copy)
         password = self.secrets.get("smtp:" + acc.name) or \
             self.secrets.get("imap:" + acc.name)
         return SmtpSender(acc.smtp_host, acc.smtp_port, security=acc.smtp_security,
@@ -314,7 +381,7 @@ def build_parser():
     asub = a.add_subparsers(dest="sub", required=True)
     add = asub.add_parser("add")
     add.add_argument("name")
-    add.add_argument("--host", required=True)
+    add.add_argument("--host", help="IMAP server (default: from the OAuth provider)")
     add.add_argument("--user", required=True)
     add.add_argument("--port", type=int)
     add.add_argument("--security", choices=("tls", "starttls", "none"),
@@ -328,7 +395,18 @@ def build_parser():
     add.add_argument("--smtp-security", choices=("tls", "starttls", "none"),
                      default="starttls")
     add.add_argument("--smtp-user", default="")
+    add.add_argument("--auth", choices=("password", "oauth2"), default="password")
+    add.add_argument("--oauth-provider", choices=("google", "microsoft", "custom"))
+    add.add_argument("--oauth-client-id", default="",
+                     help="client id of your own registered application")
+    add.add_argument("--oauth-auth-url", default="", help="custom provider only")
+    add.add_argument("--oauth-token-url", default="", help="custom provider only")
+    add.add_argument("--oauth-scope", default="", help="custom provider only")
+    add.add_argument("--oauth-mechanism", choices=("XOAUTH2", "OAUTHBEARER"),
+                     default="")
     asub.add_parser("list")
+    ra = asub.add_parser("reauth", help="sign in again (OAuth2 accounts)")
+    ra.add_argument("name")
     s = sub.add_parser("sync", help="download mail")
     s.add_argument("accounts", nargs="*")
     sub.add_parser("gui", help="open the graphical client (python-manatools)")
@@ -373,24 +451,62 @@ def build_parser():
     return p
 
 
+def _client_secret(prompt, provider):
+    secret = os.environ.get("ESPEDY_OAUTH_CLIENT_SECRET")
+    if secret is None and (provider is None or provider.client_secret_expected):
+        secret = prompt("OAuth client secret (empty if none): ")
+    return secret
+
+
+def _account_from_args(args, prompt):
+    """Build the AccountConfig plus the secrets it needs: (cfg, password, client_secret)."""
+    kw = {}
+    provider = None
+    if args.auth == "oauth2":
+        if not args.oauth_provider or not args.oauth_client_id:
+            raise CliError("oauth2 needs --oauth-provider and --oauth-client-id")
+        kw = dict(auth="oauth2", oauth_provider=args.oauth_provider,
+                  oauth_client_id=args.oauth_client_id,
+                  oauth_auth_url=args.oauth_auth_url,
+                  oauth_token_url=args.oauth_token_url,
+                  oauth_scope=args.oauth_scope,
+                  oauth_mechanism=args.oauth_mechanism)
+        if args.oauth_provider != "custom":
+            from espedy.core.oauth import get_provider
+            provider = get_provider(args.oauth_provider)
+    host = args.host or (provider.imap_host if provider else "")
+    if not host:
+        raise CliError("--host is required")
+    smtp_host, smtp_port, smtp_security = args.smtp_host, args.smtp_port, args.smtp_security
+    if provider and not smtp_host and args.email:
+        smtp_host, smtp_port = provider.smtp_host, provider.smtp_port
+        smtp_security = provider.smtp_security
+    port = args.port or {"tls": 993, "starttls": 143, "none": 143}[args.security]
+    cfg = AccountConfig(args.name, host, args.user, port, args.security,
+                        args.allow_insecure, args.email, args.display_name,
+                        smtp_host, smtp_port, smtp_security, args.smtp_user, **kw)
+    if args.auth == "oauth2":
+        cfg.validate()                          # before asking for anything
+        return cfg, None, _client_secret(prompt, provider) or ""
+    pw = os.environ.get("ESPEDY_IMAP_PASSWORD") or \
+        prompt("IMAP password for %s: " % args.user)
+    return cfg, pw, None
+
+
 def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
-         out=print):
+         out=print, opener=None):
     args = build_parser().parse_args(argv)
     try:
-        app = App(paths or Paths.default(), secrets or KeyringStore(), prompt, out)
+        app = App(paths or Paths.default(), secrets or KeyringStore(), prompt, out,
+                  opener)
         if args.cmd == "init":
             app.init(args.remember)
         elif args.cmd == "account":
             if args.sub == "add":
-                port = args.port or {"tls": 993, "starttls": 143,
-                                     "none": 143}[args.security]
-                pw = os.environ.get("ESPEDY_IMAP_PASSWORD") or \
-                    prompt("IMAP password for %s: " % args.user)
-                app.account_add(AccountConfig(
-                    args.name, args.host, args.user, port, args.security,
-                    args.allow_insecure, args.email, args.display_name,
-                    args.smtp_host, args.smtp_port, args.smtp_security,
-                    args.smtp_user), pw)
+                cfg, pw, secret = _account_from_args(args, prompt)
+                app.account_add(cfg, pw, secret)
+            elif args.sub == "reauth":
+                app.account_reauth(args.name, _client_secret(prompt, None))
             else:
                 app.account_list()
         elif args.cmd == "sync":
@@ -424,7 +540,7 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             app.attachments(args.id, args.save, args.dir)
         elif args.cmd == "outbox":
             app.outbox(args.action, args.id)
-    except (CliError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
+    except (CliError, OAuthError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
         print("espedy: %s" % strip_controls(exc), file=sys.stderr)
         return 1

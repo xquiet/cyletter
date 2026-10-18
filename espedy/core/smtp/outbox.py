@@ -40,7 +40,9 @@ async def send_outbox(archive, account_id, sender) -> OutboxResult:
             result.warnings.append((item["id"], "refused: %s" % ", ".join(refused)))
         sent_folder = archive.special_folder(account_id, "sent")
         info = archive.folder_info(sent_folder) if sent_folder else None
-        if info and info["kind"] == "imap" and info["remote_name"]:
+        if getattr(sender, "saves_sent_copy", False):
+            archive.outbox_delete(item["id"])       # the provider files Sent itself
+        elif info and info["kind"] == "imap" and info["remote_name"]:
             archive.outbox_update(item["id"], state="sent", attempt=True)
         else:
             archive.outbox_delete(item["id"])

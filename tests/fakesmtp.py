@@ -7,7 +7,10 @@ import base64
 
 class FakeSmtpServer:
     def __init__(self, *, tls=None, starttls_ctx=None, users=None,
-                 require_auth=True, reject_rcpt=(), data_reply=None):
+                 require_auth=True, reject_rcpt=(), data_reply=None,
+                 oauth_tokens=None):
+        self.oauth_tokens = oauth_tokens      # {access token: user}; None = no OAuth
+        self.oauth_seen = []
         self.tls_ctx, self.starttls_ctx = tls, starttls_ctx
         self.users = users or {"ada": "secret"}
         self.require_auth = require_auth
@@ -60,7 +63,8 @@ class FakeSmtpServer:
                 if not tls and self.starttls_ctx:
                     send("250-STARTTLS")
                 if tls or not self.starttls_ctx:
-                    send("250-AUTH PLAIN LOGIN")
+                    send("250-AUTH PLAIN LOGIN" + (
+                        " XOAUTH2 OAUTHBEARER" if self.oauth_tokens is not None else ""))
                 send("250 8BITMIME")
             elif cmd == "STARTTLS":
                 send("220 go ahead")
@@ -82,6 +86,31 @@ class FakeSmtpServer:
                     send("334 " + base64.b64encode(b"Password:").decode())
                     await w.drain()
                     p = base64.b64decode((await r.readline()).strip()).decode()
+                elif mech.upper() in ("XOAUTH2", "OAUTHBEARER") \
+                        and self.oauth_tokens is not None:
+                    if not ir:
+                        send("334 ")
+                        await w.drain()
+                        ir = (await r.readline()).decode().strip()
+                    raw = base64.b64decode(ir).decode()
+                    self.oauth_seen.append((mech.upper(), raw))
+                    fields = dict(x.split("=", 1) for x in raw.split("\x01") if "=" in x)
+                    bearer = fields.get("auth", "")
+                    token = bearer[7:] if bearer.startswith("Bearer ") else None
+                    if mech.upper() == "XOAUTH2":
+                        u = fields.get("user")
+                    else:
+                        u = raw.split(",")[1][2:]
+                    if self.oauth_tokens.get(token) == u and u is not None:
+                        authed = True
+                        send("235 ok")
+                    else:
+                        send("334 " + base64.b64encode(b'{"status":"401"}').decode())
+                        await w.drain()
+                        await r.readline()
+                        send("535 5.7.8 token rejected")
+                    await w.drain()
+                    continue
                 else:
                     send("504 unsupported")
                     await w.drain()

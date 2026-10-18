@@ -95,7 +95,9 @@ def compress(uids):
 
 class FakeImapServer:
     def __init__(self, *, tls=None, starttls_ctx=None, users=None,
-                 literal_plus=False, hide=()):
+                 literal_plus=False, hide=(), oauth_tokens=None):
+        self.oauth_tokens = oauth_tokens  # {access token: user}; None = no OAuth
+        self.oauth_seen = []              # (mechanism, raw SASL string)
         self.tls_ctx = tls               # implicit TLS context (server side)
         self.starttls_ctx = starttls_ctx  # offer STARTTLS with this context
         self.users = users or {"ada": "secret"}
@@ -165,6 +167,8 @@ class _Session:
             c += ["STARTTLS", "LOGINDISABLED"]
         else:
             c += ["AUTH=PLAIN"]
+            if self.srv.oauth_tokens is not None:
+                c += ["AUTH=XOAUTH2", "AUTH=OAUTHBEARER"]
         return " ".join(x for x in c if x not in self.srv.hide)
 
     async def read_command(self):
@@ -240,6 +244,9 @@ class _Session:
             self._auth(tag, u, p)
         elif cmd == "AUTHENTICATE":
             toks = self.tokens(args, lits)
+            if toks[0].upper() in ("XOAUTH2", "OAUTHBEARER") \
+                    and self.srv.oauth_tokens is not None:
+                return await self._oauth(tag, toks)
             if toks[0].upper() != "PLAIN":
                 return self.send("%s NO unsupported mechanism" % tag)
             if len(toks) > 1:
@@ -280,6 +287,31 @@ class _Session:
             await self.idle(tag)
         else:
             self.send("%s BAD unknown command" % tag)
+
+    async def _oauth(self, tag, toks):
+        if len(toks) > 1:
+            ir = toks[1]
+        else:
+            self.send("+ ")
+            await self.w.drain()
+            ir = (await self.r.readline())[:-2].decode()
+        raw = base64.b64decode(ir).decode()
+        self.srv.oauth_seen.append((toks[0].upper(), raw))
+        fields = dict(p.split("=", 1) for p in raw.split("\x01") if "=" in p)
+        if toks[0].upper() == "XOAUTH2":
+            user, bearer = fields.get("user"), fields.get("auth", "")
+        else:
+            user = raw.split(",")[1][2:].replace("=2C", ",").replace("=3D", "=")
+            bearer = fields.get("auth", "")
+        token = bearer[7:] if bearer.startswith("Bearer ") else None
+        if self.srv.oauth_tokens.get(token) == user and user is not None:
+            self.user = user
+            return self.send("%s OK [CAPABILITY %s] logged in" % (tag, self.caps()))
+        err = base64.b64encode(b'{"status":"401","schemes":"Bearer"}').decode()
+        self.send("+ " + err)
+        await self.w.drain()
+        await self.r.readline()                  # the client's acknowledgement
+        self.send("%s NO [AUTHENTICATIONFAILED] invalid token" % tag)
 
     def _auth(self, tag, u, p):
         if self.srv.users.get(u) == p:

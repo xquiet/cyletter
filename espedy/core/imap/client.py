@@ -190,7 +190,7 @@ class ImapClient:
         async with self._lock:
             return await self._command(name, *args)
 
-    async def _command(self, name, *args, on_continuation=None):
+    async def _command(self, name, *args, on_continuation=None, sasl_abort=None):
         self._cmd_bytes = 0
         tag = self._next_tag()
         line = "%s %s" % (tag, name)
@@ -213,7 +213,7 @@ class ImapClient:
             await self._await_continuation(tag, untagged)
             self._writer.write(on_continuation + b"\r\n")
             await self._writer.drain()
-        return await self._finish(tag, untagged)
+        return await self._finish(tag, untagged, sasl_abort=sasl_abort)
 
     async def _await_continuation(self, tag, untagged):
         while True:
@@ -225,19 +225,27 @@ class ImapClient:
             self._absorb(resp)
             untagged.append(resp)
 
-    async def _finish(self, tag, untagged, first=None):
+    async def _finish(self, tag, untagged, first=None, sasl_abort=None):
+        detail = ""
         while True:
             if first is not None:
                 resp, first = await first, None
             else:
                 resp = await self._read_response()
+            if resp.kind == "CONTINUE" and sasl_abort is not None and not detail:
+                # a failed SASL attempt: the server explains, we acknowledge
+                detail = self._sasl_detail(resp.text) or "no detail"
+                self._writer.write(sasl_abort + b"\r\n")
+                await self._writer.drain()
+                continue
             if resp.tag is None and resp.kind != "CONTINUE":
                 self._absorb(resp)
                 untagged.append(resp)
             elif resp.tag == tag:
                 self._absorb(resp)
                 if resp.kind != "OK":
-                    raise ImapCommandError(resp.kind, resp.text, resp.code)
+                    text = resp.text + (" (%s)" % detail if detail else "")
+                    raise ImapCommandError(resp.kind, text, resp.code)
                 return CommandResult(resp.kind, resp.text, resp.code, untagged)
             else:
                 raise ProtocolError("unexpected response: %r" % (resp,))
@@ -256,18 +264,42 @@ class ImapClient:
         res = await self.command("LOGIN", _arg(user), _arg(password))
         await self._after_auth(res)
 
-    async def authenticate(self, mechanism, initial: bytes):
-        """SASL with a single client response (PLAIN, XOAUTH2, OAUTHBEARER)."""
+    async def authenticate(self, mechanism, initial: bytes, abort=b"*"):
+        """SASL with a single client response (PLAIN, XOAUTH2, OAUTHBEARER).
+
+        If the server answers with a further challenge the attempt failed; it
+        is acknowledged with ``abort`` and the final NO is raised.
+        """
         self._require_secure()
         b64 = base64.b64encode(initial)
         async with self._lock:
             if "SASL-IR" in self.capabilities:
                 res = await self._command(
-                    "AUTHENTICATE", "%s %s" % (mechanism, b64.decode("ascii")))
+                    "AUTHENTICATE", "%s %s" % (mechanism, b64.decode("ascii")),
+                    sasl_abort=abort)
             else:
                 res = await self._command(
-                    "AUTHENTICATE", mechanism, on_continuation=b64)
+                    "AUTHENTICATE", mechanism, on_continuation=b64,
+                    sasl_abort=abort)
         await self._after_auth(res)
+
+    async def authenticate_oauth(self, user, token, mechanism="XOAUTH2"):
+        """Sign in with a bearer token (XOAUTH2 or OAUTHBEARER)."""
+        from espedy.core.oauth.sasl import ABORT, initial_response
+        if "AUTH=" + mechanism not in self.capabilities:
+            raise ImapError("server does not offer %s" % mechanism)
+        await self.authenticate(
+            mechanism, initial_response(mechanism, user, token, self.host,
+                                        self.port), abort=ABORT[mechanism])
+
+    @staticmethod
+    def _sasl_detail(text):
+        """The server's base64 JSON error challenge, shortened and made printable."""
+        try:
+            raw = base64.b64decode(text.strip(), validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return ""
+        return "".join(c if c.isprintable() else "?" for c in raw)[:300]
 
     async def authenticate_plain(self, user, password):
         await self.authenticate(

@@ -59,7 +59,31 @@ malware running as the user while the archive is unlocked, hardware attacks.
   implemented).
 - Fuzzing the real SQLCipher/SQLite layer, the Qt/GTK widgets, and
   `QtWebEngine` itself; the HTML view's engine sandbox is manatools' concern.
-- OAuth2 flows (not implemented), certificate pinning, DANE.
+- Certificate pinning, DANE.
 - Malware scanning of attachments; the executable-type list is a heuristic.
 - Denial of service by a legitimate-looking but huge mailbox (memory is bounded
   per message, not per folder listing).
+
+## OAuth2 (Gmail, Microsoft 365, custom)
+
+Authorization code flow with PKCE (S256) and a loopback redirect, then XOAUTH2 or
+OAUTHBEARER. Code in `espedy/core/oauth`.
+
+| Risk | Defence |
+|---|---|
+| Forged or replayed redirect | 256-bit `state`, constant-time compare; wrong-state requests ignored while waiting; first valid callback wins |
+| Code interception | PKCE S256 verifier never leaves the process |
+| DNS rebinding / other local pages hitting the callback | server binds 127.0.0.1 only, accepts only `/callback` with a matching `Host` header |
+| Reflected content in the callback page | static page, no input echoed, CSP `default-src 'none'` |
+| Downgrade of endpoints | authorization and token URLs must be https (http only for loopback hosts) |
+| Token endpoint tricks | redirects refused, 1 MiB cap, JSON object required, `Bearer` only, server text stripped of control codes |
+| Token leakage | tokens only in the OS keyring (`oauth:<account>`), never in config, archive or output; client secret in keyring |
+| SASL injection | CR/LF/NUL/0x01 in user or token rejected |
+| Cleartext | `security = none` is refused for oauth2 accounts; clients also refuse to send tokens unencrypted |
+| Revoked token | one forced refresh and retry; then `ReauthRequired` naming `espedy account reauth` |
+
+espedy ships **no client ids**: register your own application (Google Cloud
+"Desktop app"; Microsoft Entra public client with redirect `http://localhost`).
+Not covered: tested only against fake servers, not live Google or Microsoft;
+Gmail X-GM-EXT labels are not used (plain folders); the sign-in runs in the
+system browser, whose trustworthiness is out of scope.

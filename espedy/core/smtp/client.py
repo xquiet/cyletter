@@ -27,7 +27,8 @@ class InsecureSmtp(SmtpError):
 class SmtpSender:
     def __init__(self, host, port=587, *, security="starttls", username=None,
                  password=None, ssl_context=None, allow_insecure=False,
-                 timeout=30.0, local_hostname=None):
+                 timeout=30.0, local_hostname=None, token_provider=None,
+                 oauth_mechanism="XOAUTH2", saves_sent_copy=False):
         if security not in SECURITY_MODES:
             raise ValueError("security must be one of %s" % (SECURITY_MODES,))
         if security == "none" and not allow_insecure:
@@ -37,6 +38,28 @@ class SmtpSender:
         self.allow_insecure = allow_insecure
         self._ctx = ssl_context
         self.timeout, self.local_hostname = timeout, local_hostname
+        # token_provider(force=False) -> access token; runs in the worker thread
+        self.token_provider, self.oauth_mechanism = token_provider, oauth_mechanism
+        self.saves_sent_copy = saves_sent_copy
+
+    def _auth_oauth(self, smtp):
+        from espedy.core.oauth.sasl import ABORT, initial_response
+        mech = self.oauth_mechanism
+        if mech not in smtp.esmtp_features.get("auth", "").upper().split():
+            raise SmtpPermanent("server does not offer %s" % mech)
+        for force in (False, True):
+            first = initial_response(mech, self.username,
+                                     self.token_provider(force), self.host,
+                                     self.port).decode("ascii")
+
+            def authobject(challenge=None, _first=first):
+                return _first if challenge is None else ABORT[mech].decode("ascii")
+            try:
+                smtp.auth(mech, authobject)
+                return
+            except smtplib.SMTPAuthenticationError:
+                if force:
+                    raise                   # a fresh token was refused too
 
     def send_sync(self, mail_from, rcpts, raw: bytes) -> dict:
         """Send one message; return ``{rcpt: (code, reason)}`` for refused ones."""
@@ -60,7 +83,10 @@ class SmtpSender:
             if self.username:
                 if not encrypted and not self.allow_insecure:
                     raise InsecureSmtp("refusing to send credentials in clear text")
-                smtp.login(self.username, self.password or "")
+                if self.token_provider:
+                    self._auth_oauth(smtp)
+                else:
+                    smtp.login(self.username, self.password or "")
             return smtp.sendmail(mail_from, list(rcpts), raw)
         except smtplib.SMTPRecipientsRefused as exc:
             raise SmtpPermanent("all recipients refused: %s" % exc.recipients) from exc

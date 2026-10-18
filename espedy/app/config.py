@@ -27,10 +27,33 @@ class AccountConfig:
     smtp_port: int = 587
     smtp_security: str = "starttls"
     smtp_username: str = ""          # empty = same as IMAP username
+    auth: str = "password"           # "password" or "oauth2"
+    oauth_provider: str = ""         # google, microsoft or custom
+    oauth_client_id: str = ""
+    oauth_auth_url: str = ""         # custom provider only
+    oauth_token_url: str = ""
+    oauth_scope: str = ""
+    oauth_mechanism: str = ""        # XOAUTH2 (default) or OAUTHBEARER
 
     @property
     def can_send(self):
         return bool(self.email and self.smtp_host)
+
+    def oauth(self):
+        """The Provider for an oauth2 account (validated)."""
+        from espedy.core.oauth import OAuthError, custom_provider, get_provider
+        try:
+            if self.oauth_provider == "custom":
+                return custom_provider(self.oauth_auth_url, self.oauth_token_url,
+                                       self.oauth_scope, self.oauth_mechanism)
+            p = get_provider(self.oauth_provider)
+            if self.oauth_mechanism:
+                from dataclasses import replace
+                p = replace(p, mechanism=self.oauth_mechanism)
+            p.validate()
+            return p
+        except OAuthError as exc:
+            raise ConfigError(str(exc)) from exc
 
     def sender_address(self):
         from email.utils import formataddr
@@ -47,6 +70,14 @@ class AccountConfig:
             raise ConfigError("invalid port")
         if self.smtp_security not in SECURITY_MODES:
             raise ConfigError("smtp_security must be one of %s" % (SECURITY_MODES,))
+        if self.auth not in ("password", "oauth2"):
+            raise ConfigError("auth must be password or oauth2")
+        if self.auth == "oauth2":
+            if not self.oauth_client_id:
+                raise ConfigError("oauth2 needs oauth_client_id")
+            if self.security == "none" or self.smtp_security == "none":
+                raise ConfigError("oauth2 tokens are never sent in clear text")
+            self.oauth()
         if self.smtp_security == "none" and self.smtp_host and not self.allow_insecure:
             raise ConfigError("smtp_security 'none' needs allow_insecure = true")
 
