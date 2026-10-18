@@ -23,7 +23,7 @@ def _import_aui():
 
 class MainWindow:
     def __init__(self, app: App, passphrase: str, archive, vm=None,
-                 sync_fn=None):
+                 sync_fn=None, auto_sync=True):
         YUI, YUI_ui, yui = _import_aui()
         self.yui = yui
         self.app = app
@@ -31,12 +31,15 @@ class MainWindow:
         self.vm = vm or MailViewModel(archive)
         self.runner = SyncRunner()
         self._sync_fn = sync_fn or self._default_sync
+        self.auto_sync = auto_sync
+        self.sync_requested = False
         self.ui = YUI_ui()
         self.factory = self.ui.widgetFactory()
         if not hasattr(self.factory, "createHtmlView"):
             raise CliError("this python-manatools has no YHtmlView; use the "
                            "htmlview branch (set PYTHONPATH)")
         self.current_folder = None
+        self.current_message = None
         self.current_rendered = None
         self._build()
 
@@ -52,6 +55,11 @@ class MainWindow:
         file_menu = bar.addMenu("&File")
         self.mi_sync = bar.addItem(file_menu, "&Sync now", icon_name="mail-send-receive")
         self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
+        msg_menu = bar.addMenu("&Message")
+        self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
+        self.mi_read = bar.addItem(msg_menu, "Mark as &read", icon_name="mail-mark-read")
+        self.mi_flag = bar.addItem(msg_menu, "&Flag / unflag", icon_name="mail-mark-important")
+        self.mi_delete = bar.addItem(msg_menu, "&Delete", icon_name="edit-delete")
 
         split = f.createPaned(root, yui.YUIDimension.YD_HORIZ)
         left = f.createVBox(split)
@@ -103,7 +111,7 @@ class MainWindow:
         for root in self.vm.folder_tree():
             self.tree.addItem(add(root, None))
 
-    def show_folder(self, folder_id):
+    def show_folder(self, folder_id, keep_message=None):
         from manatools.aui.yui_common import YTableItem
         self.current_folder = folder_id
         rows, truncated = self.vm.messages(folder_id)
@@ -111,16 +119,24 @@ class MainWindow:
         items = []
         for r in rows:
             item = YTableItem("")
-            item.addCells(("N" if r.unread else "") + ("@" if r.attachment else ""),
+            item.addCells(("N" if r.unread else "") + ("@" if r.attachment else "")
+                          + ("!" if r.flagged else ""),
                           r.date, r.sender, r.subject)
             item.setData(r.message_id)
             items.append(item)
         self.table.addItems(items)
+        if keep_message is not None:
+            for item in items:
+                if item.data() == keep_message:
+                    self.table.selectItem(item)
+                    break
         self.set_status("%d message(s)%s" % (
             len(rows), " (latest %d shown)" % len(rows) if truncated else ""))
-        self.clear_reader()
+        if keep_message is None:
+            self.clear_reader()
 
     def clear_reader(self):
+        self.current_message = None
         self.current_rendered = None
         self.headers.setText("")
         self.view.setAllowRemote(False)
@@ -128,7 +144,8 @@ class MainWindow:
         self.btn_remote.setEnabled(False)
 
     def show_message(self, message_id):
-        r = self.vm.open_message(message_id)
+        r = self.vm.open_message(message_id, mark_read=True)
+        self.current_message = message_id
         self.current_rendered = r
         self.headers.setText(self.vm.headers_text(r))
         self.view.setAllowRemote(False)
@@ -179,6 +196,38 @@ class MainWindow:
                     prompt=lambda _p: self.passphrase, out=lambda *_a: None)
         asyncio.run(quiet.sync())
 
+    def after_change(self, text):
+        """A local action was queued: refresh the list and ask for a sync."""
+        if self.current_folder is not None:
+            self.show_folder(self.current_folder, keep_message=self.current_message)
+        self.set_status("%s; %d change(s) waiting for sync" % (
+            text, self.vm.pending_changes()))
+        self.sync_requested = self.auto_sync
+
+    def act_on_message(self, verb):
+        mid = self.current_message
+        if mid is None:
+            self.set_status("select a message first")
+            return
+        try:
+            if verb == "unread":
+                self.vm.set_read(mid, False)
+            elif verb == "read":
+                self.vm.set_read(mid, True)
+            elif verb == "flag":
+                self.vm.toggle_flagged(mid)
+            elif verb == "delete":
+                if not self._popup("Delete this message?", "&Delete"):
+                    return
+                outcome = self.vm.delete(mid)
+                self.current_message = None
+                self.clear_reader()
+                return self.after_change("message %s" % outcome)
+        except Exception as exc:        # ActionError and friends: show, keep running
+            self.set_status("action failed: %s" % exc)
+            return
+        self.after_change("updated")
+
     def start_sync(self):
         if self.runner.start(self._sync_fn):
             self.set_status("syncing...")
@@ -201,12 +250,23 @@ class MainWindow:
             return False
         if et == yui.YEventType.TimeoutEvent:
             self.poll_sync()
+            if self.sync_requested and not self.runner.running:
+                self.sync_requested = False
+                self.start_sync()
         elif et == yui.YEventType.MenuEvent:
             item = ev.item()
             if item is self.mi_quit:
                 return False
             if item is self.mi_sync:
                 self.start_sync()
+            elif item is self.mi_unread:
+                self.act_on_message("unread")
+            elif item is self.mi_read:
+                self.act_on_message("read")
+            elif item is self.mi_flag:
+                self.act_on_message("flag")
+            elif item is self.mi_delete:
+                self.act_on_message("delete")
         elif et == yui.YEventType.WidgetEvent:
             w = ev.widget()
             if w == self.tree:

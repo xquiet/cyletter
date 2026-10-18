@@ -13,7 +13,7 @@ from email.parser import BytesParser
 
 from espedy.core.imap import ImapClient, ImapError
 from espedy.core.store import Archive, ArchiveError, WrongPassphrase
-from espedy.core.sync import sync_account
+from espedy.core.sync import ActionError, actions, sync_account
 
 from .config import AccountConfig, ConfigError, Paths, load_accounts, save_accounts
 from .secrets import KeyringStore, SecretError
@@ -107,6 +107,10 @@ class App:
             results = await sync_account(arch, acc_id, client)
         finally:
             await client.logout()
+        if results.push is not None and (results.push.done or results.push.dropped):
+            self.out("  pushed %d change(s)" % results.push.done)
+            for kind, reason in results.push.dropped:
+                self.out("  dropped %s change: %s" % (kind, reason))
         for name, r in sorted(results.items()):
             self.out("  %-30s +%d -%d ~%d%s" % (
                 name, r.added, r.removed, r.flags_changed,
@@ -155,6 +159,27 @@ class App:
             part = msg.get_body(preferencelist=("plain", "html"))
             self.out(part.get_content() if part is not None else "(no text body)")
 
+    def act(self, what, message_id, folder=None):
+        with self.open_archive() as arch:
+            if arch.message_row(message_id) is None:
+                raise CliError("no such message: %d" % message_id)
+            if what == "read":
+                actions.mark_read(arch, message_id)
+            elif what == "unread":
+                actions.mark_read(arch, message_id, read=False)
+            elif what == "flag":
+                actions.mark_flagged(arch, message_id)
+            elif what == "unflag":
+                actions.mark_flagged(arch, message_id, flagged=False)
+            elif what == "delete":
+                self.out(actions.delete_message(arch, message_id))
+            elif what == "move":
+                actions.move_message(arch, message_id,
+                                     self._resolve_folder(arch, folder))
+            n = len(arch.pending_ops())
+            if n:
+                self.out("%d change(s) waiting for 'espedy sync'" % n)
+
     def search(self, text):
         with self.open_archive() as arch:
             for mid in arch.search(text):
@@ -189,6 +214,12 @@ def build_parser():
     l.add_argument("folder", help="folder id or path, e.g. INBOX")
     sh = sub.add_parser("show", help="show a message")
     sh.add_argument("id", type=int)
+    for verb in ("read", "unread", "flag", "unflag", "delete"):
+        v = sub.add_parser(verb, help="%s a message (queued for the server)" % verb)
+        v.add_argument("id", type=int)
+    mv = sub.add_parser("move", help="move a message to another folder")
+    mv.add_argument("id", type=int)
+    mv.add_argument("folder")
     se = sub.add_parser("search", help="search stored mail")
     se.add_argument("text")
     return p
@@ -225,7 +256,11 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             app.show(args.id)
         elif args.cmd == "search":
             app.search(args.text)
-    except (CliError, ConfigError, SecretError, ArchiveError, ImapError,
+        elif args.cmd in ("read", "unread", "flag", "unflag", "delete"):
+            app.act(args.cmd, args.id)
+        elif args.cmd == "move":
+            app.act("move", args.id, args.folder)
+    except (CliError, ActionError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
         print("espedy: %s" % exc, file=sys.stderr)
         return 1

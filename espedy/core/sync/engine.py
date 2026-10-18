@@ -13,6 +13,8 @@ it again (the server is the source of truth for mirrored folders).
 
 from dataclasses import dataclass
 
+from .push import push_ops
+
 SPECIAL_USE = {
     "\\sent": "sent", "\\drafts": "drafts", "\\trash": "trash",
     "\\junk": "junk", "\\archive": "archive", "\\all": "all",
@@ -71,9 +73,17 @@ def _ensure_folder(archive, account_id, info):
                               _special_use(info), info.raw_name)
 
 
-async def sync_account(archive, account_id, client, *, batch=BATCH, only=None):
-    """Sync every selectable folder; return ``{name: FolderResult}``."""
-    results = {}
+class SyncReport(dict):
+    """``{folder name: FolderResult}`` plus ``.push`` (the PushResult)."""
+    push = None
+
+
+async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
+                       push=True):
+    """Push queued changes, then pull every selectable folder."""
+    results = SyncReport()
+    if push:
+        results.push = await push_ops(archive, account_id, client)
     for info in await client.list_folders():
         if any(a.lower() in ("\\noselect", "\\nonexistent")
                for a in info.attributes):

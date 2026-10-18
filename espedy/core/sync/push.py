@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Replay the pending_op queue against the server.
+
+Connection-level failures propagate and leave the queue intact. A command the
+server refuses (message already gone, folder renamed) drops that one op, which
+is reported; the following pull restores the server's truth locally. An op
+whose folder changed UIDVALIDITY is dropped as stale: its UID means nothing.
+"""
+
+from dataclasses import dataclass, field
+
+from espedy.core.imap import ImapError
+
+
+@dataclass
+class PushResult:
+    done: int = 0
+    dropped: list = field(default_factory=list)   # (kind, reason)
+
+
+async def push_ops(archive, account_id, client) -> PushResult:
+    result = PushResult()
+    current = None
+    current_uv = None
+    for op_id, _acc, kind, p in archive.pending_ops(account_id):
+        try:
+            if current != p["folder"]:
+                sel = await client.select(p["folder"])
+                current, current_uv = p["folder"], sel.uidvalidity
+            if p.get("uidvalidity") not in (None, current_uv):
+                result.dropped.append((kind, "stale: UIDVALIDITY changed"))
+            else:
+                uid = str(p["uid"])
+                if kind == "flags":
+                    await client.uid_store(uid, p["mode"], p["flags"])
+                elif kind == "move":
+                    await client.uid_move(uid, p["dest"])
+                elif kind == "delete":
+                    await client.uid_store(uid, "+FLAGS", ["\\Deleted"])
+                    await client.uid_expunge(uid)
+                else:
+                    result.dropped.append((kind, "unknown operation"))
+                    archive.delete_op(op_id)
+                    continue
+                result.done += 1
+        except ImapError as exc:
+            result.dropped.append((kind, str(exc)))
+            current = None          # server state uncertain: reselect next time
+        archive.delete_op(op_id)
+    return result

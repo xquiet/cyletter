@@ -386,7 +386,7 @@ class ImapClient:
                                       quote(utf7.encode(mailbox)))
         await self.uid_copy(uids, mailbox)
         await self.uid_store(uids, "+FLAGS", ["\\Deleted"])
-        return await self.command("EXPUNGE")
+        return await self.uid_expunge(uids)
 
     async def append(self, mailbox, raw: bytes, flags=(), internaldate=None):
         args = [quote(utf7.encode(mailbox))]
@@ -402,6 +402,13 @@ class ImapClient:
 
     async def expunge(self):
         return await self.command("EXPUNGE")
+
+    async def uid_expunge(self, uids):
+        """Expunge only *uids*. Plain EXPUNGE would also remove unrelated
+        \\Deleted messages, so servers without UIDPLUS are refused."""
+        if "UIDPLUS" not in self.capabilities:
+            raise ImapError("server lacks UIDPLUS; refusing unsafe EXPUNGE")
+        return await self.command("UID EXPUNGE", uids)
 
     # -- IDLE --------------------------------------------------------------
 

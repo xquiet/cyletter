@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from espedy.core.mime import RenderedMessage, render_message
+from espedy.core.sync import actions
 
 LIST_LIMIT = 2000
 
@@ -25,6 +26,7 @@ class MessageRow:
     date: str
     sender: str
     subject: str
+    flagged: bool = False
 
 
 def _fmt_date(ts):
@@ -65,11 +67,29 @@ class MailViewModel:
         truncated = len(rows) > LIST_LIMIT
         rows = rows[-LIST_LIMIT:][::-1]
         return [MessageRow(mid, "\\Seen" not in (flags or "").split(),
-                           bool(att), _fmt_date(date), sender, subject)
+                           bool(att), _fmt_date(date), sender, subject,
+                           "\\Flagged" in (flags or "").split())
                 for mid, _uid, date, subject, sender, flags, att in rows], truncated
 
-    def open_message(self, message_id) -> RenderedMessage:
-        return render_message(self.archive.raw_message(message_id))
+    def open_message(self, message_id, mark_read=False) -> RenderedMessage:
+        rendered = render_message(self.archive.raw_message(message_id))
+        if mark_read:
+            actions.mark_read(self.archive, message_id)
+        return rendered
+
+    def set_read(self, message_id, read):
+        actions.mark_read(self.archive, message_id, read)
+
+    def toggle_flagged(self, message_id):
+        loc = self.archive.message_location(message_id)
+        flagged = "\\Flagged" in (loc[2] or "").split()
+        actions.mark_flagged(self.archive, message_id, not flagged)
+
+    def delete(self, message_id) -> str:
+        return actions.delete_message(self.archive, message_id)
+
+    def pending_changes(self) -> int:
+        return len(self.archive.pending_ops())
 
     def body_for_view(self, rendered: RenderedMessage) -> str:
         from espedy.core.mime.render import text_to_html

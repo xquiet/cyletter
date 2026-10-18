@@ -442,6 +442,16 @@ class _Session:
                 m.modseq = b.modseq
             code = "[MODIFIED %s] " % compress(modified) if modified else ""
             self.send("%s OK %sSTORE completed" % (tag, code))
+        elif sub == "EXPUNGE":
+            wanted = uidset(toks[0], b.msgs)
+            for m in list(b.msgs):
+                if m.uid in wanted and "\\Deleted" in m.flags:
+                    b.msgs.remove(m)
+                    b.modseq += 1
+                    b.expunged.append((m.uid, b.modseq))
+                    self.send("* VANISHED %d" % m.uid if "QRESYNC" in self.enabled
+                              else "* 1 EXPUNGE")
+            self.send("%s OK UID EXPUNGE completed" % tag)
         elif sub in ("COPY", "MOVE"):
             wanted = uidset(toks[0], b.msgs)
             dest = self.srv.boxes.get(toks[1])

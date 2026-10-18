@@ -91,6 +91,7 @@ def test_end_to_end(tmp_path, env, monkeypatch, capsys):
         lines.clear()
         assert run("list", "INBOX", secrets=secrets) == 0
         assert "Hello wumpus" in lines[0] and lines[0].lstrip().startswith("1")
+        assert lines[0].split()[1] == "N"       # unread before 'read' 
 
         lines.clear()
         assert run("show", "1", secrets=secrets) == 0
@@ -100,6 +101,16 @@ def test_end_to_end(tmp_path, env, monkeypatch, capsys):
         lines.clear()
         assert run("search", "wumpus", secrets=secrets) == 0
         assert "Hello wumpus" in lines[0]
+
+        lines.clear()
+        assert run("read", "1", secrets=secrets) == 0
+        assert any("waiting for 'espedy sync'" in l for l in lines)
+        lines.clear()
+        assert run("sync", secrets=secrets) == 0
+        assert any("pushed 1 change" in l for l in lines)
+        lines.clear()
+        assert run("list", "INBOX", secrets=secrets) == 0
+        assert lines[0].split()[1] != "N"       # no longer unread
 
         server.deliver("INBOX", MAIL.replace(b"<1@", b"<2@"))
         lines.clear()

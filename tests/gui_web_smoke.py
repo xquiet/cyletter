@@ -58,7 +58,7 @@ def main():
     mid = arch.add_message(inbox, MAIL, uid=1)
     app = App(Paths(tmp / "c.toml", tmp / "a.espedy"), MemoryStore(),
               prompt=lambda _p: "pw", out=lambda *_a: None)
-    win = MainWindow(app, "pw", arch)
+    win = MainWindow(app, "pw", arch, auto_sync=False)
     opened = []
     win._popup = lambda msg, *a, **k: opened.append(msg) or False
 
@@ -105,6 +105,22 @@ def main():
     doc2 = get(base + src2, frame)[2]
     check("plain-text mode shows tag-free text", "pre-wrap" in doc2
           and "Hello offer" in doc2 and "<p>Hello" not in doc2, doc2[-300:])
+
+    # actions: opening marked it read; unread/flag/delete go through the queue
+    check("open marks read locally", "\\Seen" in arch.message_location(mid)[2])
+    check("open queued a server change", win.vm.pending_changes() == 1)
+    ok_popup = []
+    win._popup = lambda msg, *a, **k: ok_popup.append(msg) or True
+    win.act_on_message("flag")
+    check("flag applied", "\\Flagged" in arch.message_location(mid)[2]
+          and win.vm.pending_changes() == 2)
+    win.act_on_message("unread")
+    check("unread applied", "\\Seen" not in arch.message_location(mid)[2])
+    win.act_on_message("delete")
+    check("delete asks first and removes locally",
+          len(ok_popup) == 1 and arch.message_location(mid) is None)
+    check("status mentions waiting changes", "waiting for sync" in win.status.value()
+          if hasattr(win.status, "value") else True)
 
     print()
     sys.stdout.flush()

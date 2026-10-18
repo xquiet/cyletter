@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import asyncio
+
+import pytest
+
+from espedy.core.store import Archive, kdf
+from espedy.core.sync import ActionError, actions, push_ops, sync_account
+from tests.test_sync import mail, scenario, subjects
+
+
+def server_flags(srv, box, n=0):
+    return sorted(srv.boxes[box].msgs[n].flags)
+
+
+async def seed(srv, arch, acc, connect, boxes=("INBOX",), n=2):
+    for b in boxes:
+        srv.box(b)
+    srv.attrs["Trash"] = "\\HasNoChildren \\Trash"
+    for i in range(1, n + 1):
+        srv.deliver("INBOX", mail(i))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    return c
+
+
+def mid_of(arch, acc, folder, n=0):
+    fid = arch.folder_by_remote(acc, folder)
+    return fid, arch.list_messages(fid)[n][0]
+
+
+@scenario
+async def test_mark_read_is_optimistic_then_pushed(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect)
+    fid, mid = mid_of(arch, acc, "INBOX", 0)
+    actions.mark_read(arch, mid)
+    assert "\\Seen" in arch.message_location(mid)[2]          # local at once
+    assert len(arch.pending_ops(acc)) == 1
+    assert "\\Seen" not in server_flags(srv, "INBOX")          # server not yet
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 1 and arch.pending_ops(acc) == []
+    assert "\\Seen" in server_flags(srv, "INBOX")
+    assert "\\Seen" in arch.message_location(mid)[2]
+    again = await sync_account(arch, acc, c)
+    assert again.push.done == 0
+    await c.close()
+
+
+@scenario
+async def test_toggle_twice_replays_in_order(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect)
+    _, mid = mid_of(arch, acc, "INBOX", 0)
+    actions.mark_read(arch, mid)
+    actions.mark_read(arch, mid, read=False)
+    actions.mark_flagged(arch, mid)
+    assert [o[2] for o in arch.pending_ops(acc)] == ["flags"] * 3
+    await sync_account(arch, acc, c)
+    assert server_flags(srv, "INBOX") == ["\\Flagged"]
+    await c.close()
+
+
+@scenario
+async def test_noop_change_queues_nothing(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect)
+    _, mid = mid_of(arch, acc, "INBOX", 0)
+    actions.mark_read(arch, mid, read=False)       # already unread
+    assert arch.pending_ops(acc) == []
+    await c.close()
+
+
+@scenario
+async def test_delete_goes_to_trash_then_permanent(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect, boxes=("INBOX", "Trash"))
+    await sync_account(arch, acc, c)               # pick up Trash folder
+    inbox, mid = mid_of(arch, acc, "INBOX", 0)
+    assert actions.delete_message(arch, mid) == "trashed"
+    assert subjects(arch, inbox) == ["msg 2"]       # gone locally at once
+    await sync_account(arch, acc, c)
+    assert len(srv.boxes["INBOX"].msgs) == 1 and len(srv.boxes["Trash"].msgs) == 1
+    trash = arch.folder_by_remote(acc, "Trash")
+    assert subjects(arch, trash) == ["msg 1"]
+    tmid = arch.list_messages(trash)[0][0]
+    assert actions.delete_message(arch, tmid) == "deleted"
+    await sync_account(arch, acc, c)
+    assert srv.boxes["Trash"].msgs == [] and arch.list_messages(trash) == []
+    await c.close()
+
+
+@scenario
+async def test_move_between_folders(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect, boxes=("INBOX", "Archive"))
+    await sync_account(arch, acc, c)
+    _, mid = mid_of(arch, acc, "INBOX", 1)
+    actions.move_message(arch, mid, arch.folder_by_remote(acc, "Archive"))
+    await sync_account(arch, acc, c)
+    assert [m.uid for m in srv.boxes["INBOX"].msgs] == [1]
+    assert len(srv.boxes["Archive"].msgs) == 1
+    assert subjects(arch, arch.folder_by_remote(acc, "Archive")) == ["msg 2"]
+    await c.close()
+
+
+@scenario
+async def test_stale_uidvalidity_op_is_dropped(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect)
+    _, mid = mid_of(arch, acc, "INBOX", 0)
+    actions.mark_read(arch, mid)
+    box = srv.boxes["INBOX"]
+    box.uidvalidity += 1            # mailbox recreated on the server
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 0 and "UIDVALIDITY" in report.push.dropped[0][1]
+    assert "\\Seen" not in server_flags(srv, "INBOX")
+    assert arch.pending_ops(acc) == []
+    await c.close()
+
+
+@scenario
+async def test_server_side_expunged_message_drops_op_cleanly(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect)
+    _, mid = mid_of(arch, acc, "INBOX", 0)
+    actions.mark_read(arch, mid)
+    box = srv.boxes["INBOX"]
+    gone = box.msgs.pop(0)
+    box.modseq += 1
+    box.expunged.append((gone.uid, box.modseq))
+    report = await sync_account(arch, acc, c)       # must not raise
+    assert arch.pending_ops(acc) == []
+    assert subjects(arch, arch.folder_by_remote(acc, "INBOX")) == ["msg 2"]
+    await c.close()
+
+
+@scenario
+async def test_connection_loss_keeps_queue(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect)
+    for n in (0, 1):
+        _, mid = mid_of(arch, acc, "INBOX", n)
+        actions.mark_read(arch, mid)
+    real = c.uid_store
+    calls = []
+
+    async def flaky(*a, **kw):
+        calls.append(a)
+        if len(calls) == 2:
+            raise ConnectionError("dropped")
+        return await real(*a, **kw)
+    c.uid_store = flaky
+    with pytest.raises(ConnectionError):
+        await push_ops(arch, acc, c)
+    assert len(arch.pending_ops(acc)) == 1          # only the unsent one remains
+    await c.close()
+    c = await connect()
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 1 and arch.pending_ops(acc) == []
+    assert server_flags(srv, "INBOX", 0) == ["\\Seen"] == server_flags(srv, "INBOX", 1)
+    await c.close()
+
+
+def test_local_only_account_never_queues(tmp_path, monkeypatch):
+    monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
+    with Archive.create(tmp_path / "l.espedy", "pw") as a:
+        acc = a.add_account("Local", "local")
+        f1, f2 = a.add_folder(acc, "A"), a.add_folder(acc, "B")
+        mid = a.add_message(f1, mail(1))
+        actions.mark_read(a, mid)
+        actions.move_message(a, mid, f2)
+        assert a.pending_ops() == [] and "\\Seen" in a.message_location(mid)[2]
+        assert a.message_location(mid)[0] == f2
+        assert actions.delete_message(a, mid) == "deleted-local"
+        with pytest.raises(ActionError):
+            actions.mark_read(a, 999)
+
+
+def test_cross_kind_move_refused(tmp_path, monkeypatch):
+    monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
+    with Archive.create(tmp_path / "x.espedy", "pw") as a:
+        loc = a.add_account("Local", "local")
+        imap = a.add_account("srv", "imap")
+        lf = a.add_folder(loc, "L")
+        rf = a.add_folder(imap, "INBOX", remote_name="INBOX")
+        mid = a.add_message(lf, mail(1))
+        with pytest.raises(ActionError):
+            actions.move_message(a, mid, rf)
+
+
+@pytest.mark.parametrize("mode", ["no-uidplus"])
+def test_unsafe_expunge_refused_without_uidplus(tmp_path, mode):
+    from espedy.core.imap import ImapClient, ImapError
+    from tests.fakeimap import FakeImapServer
+
+    async def main():
+        srv = await FakeImapServer(hide=("UIDPLUS",)).start()
+        srv.deliver("INBOX", mail(1))
+        c = ImapClient("127.0.0.1", srv.port, security="none",
+                       allow_insecure=True, timeout=5)
+        await c.connect()
+        await c.login("ada", "secret")
+        await c.select("INBOX")
+        with pytest.raises(ImapError):
+            await c.uid_expunge("1")
+        assert not any("EXPUNGE" in l for l in srv.log)
+        await c.close()
+        await srv.stop()
+    asyncio.run(asyncio.wait_for(main(), 10))

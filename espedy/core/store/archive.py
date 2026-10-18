@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Encrypted SQLite archive (SQLCipher). One class for profile and user archives."""
 
+import json
 import os
 import time
 from contextlib import contextmanager
@@ -275,6 +276,64 @@ class Archive:
             if self.has_fts:
                 self._conn.execute(
                     "DELETE FROM message_fts WHERE rowid = ?", (message_id,))
+
+    # -- user actions and the offline queue ----------------------------------
+
+    def message_location(self, message_id):
+        """Return ``(folder_id, uid, flags)`` or None."""
+        return self._conn.execute(
+            "SELECT folder_id, uid, flags FROM message WHERE id = ?",
+            (message_id,)).fetchone()
+
+    def folder_info(self, folder_id):
+        """Return a dict with account_id, kind, name, special_use, remote_name,
+        uidvalidity, or None."""
+        row = self._conn.execute(
+            "SELECT f.account_id, a.kind, f.name, f.special_use, f.remote_name, "
+            "f.uidvalidity FROM folder f JOIN account a ON a.id = f.account_id "
+            "WHERE f.id = ?", (folder_id,)).fetchone()
+        if row is None:
+            return None
+        return dict(zip(("account_id", "kind", "name", "special_use",
+                         "remote_name", "uidvalidity"), row))
+
+    def special_folder(self, account_id, special_use):
+        row = self._conn.execute(
+            "SELECT id FROM folder WHERE account_id = ? AND special_use = ?",
+            (account_id, special_use)).fetchone()
+        return row[0] if row else None
+
+    def set_flags_local(self, message_id, flags):
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE message SET flags = ? WHERE id = ?", (flags, message_id))
+
+    def move_local(self, message_id, dest_folder_id):
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE message SET folder_id = ? WHERE id = ?",
+                (dest_folder_id, message_id))
+
+    def queue_op(self, account_id, kind, payload):
+        with self.transaction():
+            cur = self._conn.execute(
+                "INSERT INTO pending_op(account_id, kind, payload, created) "
+                "VALUES (?, ?, ?, ?)",
+                (account_id, kind, json.dumps(payload), int(time.time())))
+        return cur.lastrowid
+
+    def pending_ops(self, account_id=None):
+        sql = "SELECT id, account_id, kind, payload FROM pending_op"
+        args = ()
+        if account_id is not None:
+            sql += " WHERE account_id = ?"
+            args = (account_id,)
+        return [(i, a, k, json.loads(p)) for i, a, k, p in
+                self._conn.execute(sql + " ORDER BY id", args)]
+
+    def delete_op(self, op_id):
+        with self.transaction():
+            self._conn.execute("DELETE FROM pending_op WHERE id = ?", (op_id,))
 
     # -- IMAP mirror support -------------------------------------------------
 
