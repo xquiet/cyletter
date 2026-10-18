@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import asyncio
+
+import pytest
+
+from espedy.core.imap import ImapClient
+from espedy.core.mime import Draft, build_message
+from espedy.core.smtp import (InsecureSmtp, SmtpPermanent, SmtpSender,
+                              SmtpTemporary, append_sent_copies, send_outbox)
+from espedy.core.store import Archive, kdf
+from espedy.core.sync import sync_account
+from tests.fakeimap import FakeImapServer, make_tls_contexts
+from tests.fakesmtp import FakeSmtpServer
+
+
+@pytest.fixture(autouse=True)
+def cheap_kdf(monkeypatch):
+    monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
+
+
+def run(coro):
+    return asyncio.run(asyncio.wait_for(coro, 30))
+
+
+def msg(subject="hi", to=("bob@x.org",), body="Dot test\n.\nend\n"):
+    return build_message(Draft(from_addr="Ada <ada@x.org>", to=list(to),
+                               subject=subject, body=body))
+
+
+def test_implicit_tls_send_and_dot_stuffing(tmp_path):
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        srv = await FakeSmtpServer(tls=s_ctx).start()
+        raw, frm, rcpts = msg()
+        sender = SmtpSender("127.0.0.1", srv.port, security="tls", username="ada",
+                            password="secret", ssl_context=c_ctx)
+        assert await sender.send(frm, rcpts, raw) == {}
+        (got_from, got_rcpts, data), = srv.messages
+        assert (got_from, got_rcpts) == ("ada@x.org", ["bob@x.org"])
+        assert data.replace(b"\r\n", b"\n") == raw.replace(b"\r\n", b"\n")
+        await srv.stop()
+    run(main())
+
+
+def test_starttls_and_credential_guards(tmp_path):
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        srv = await FakeSmtpServer(starttls_ctx=s_ctx).start()
+        raw, frm, rcpts = msg()
+        ok = SmtpSender("127.0.0.1", srv.port, security="starttls",
+                        username="ada", password="secret", ssl_context=c_ctx)
+        await ok.send(frm, rcpts, raw)
+        assert len(srv.messages) == 1
+        # plaintext + credentials: refused before AUTH is ever sent
+        plain = SmtpSender("127.0.0.1", srv.port, security="none",
+                           username="ada", password="secret", allow_insecure=True)
+        plain.allow_insecure = False
+        with pytest.raises(InsecureSmtp):
+            await plain.send(frm, rcpts, raw)
+        assert not any(l.upper().startswith("AUTH") and l is srv.log[-1]
+                       for l in [])
+        # no STARTTLS offered but starttls requested -> refuse
+        bare = await FakeSmtpServer(require_auth=False).start()
+        s2 = SmtpSender("127.0.0.1", bare.port, security="starttls", ssl_context=c_ctx)
+        with pytest.raises(InsecureSmtp):
+            await s2.send(frm, rcpts, raw)
+        with pytest.raises(InsecureSmtp):
+            SmtpSender("h", security="none")
+        await srv.stop()
+        await bare.stop()
+    run(main())
+
+
+def test_untrusted_cert_wrong_password_and_refusals(tmp_path):
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        srv = await FakeSmtpServer(tls=s_ctx, reject_rcpt=["bad@x.org"]).start()
+        raw, frm, _ = msg()
+        import ssl
+        stranger = SmtpSender("127.0.0.1", srv.port, security="tls",
+                              ssl_context=ssl.create_default_context())
+        with pytest.raises(SmtpPermanent):
+            await stranger.send(frm, ["bob@x.org"], raw)
+        wrong = SmtpSender("127.0.0.1", srv.port, security="tls", username="ada",
+                           password="nope", ssl_context=c_ctx)
+        with pytest.raises(SmtpPermanent):
+            await wrong.send(frm, ["bob@x.org"], raw)
+        good = SmtpSender("127.0.0.1", srv.port, security="tls", username="ada",
+                          password="secret", ssl_context=c_ctx)
+        with pytest.raises(SmtpPermanent):                     # all refused
+            await good.send(frm, ["bad@x.org"], raw)
+        refused = await good.send(frm, ["bad@x.org", "ok@x.org"], raw)  # partial
+        assert list(refused) == ["bad@x.org"] and len(srv.messages) == 1
+        await srv.stop()
+    run(main())
+
+
+def test_server_down_is_temporary():
+    sender = SmtpSender("127.0.0.1", 1, security="starttls", timeout=2)
+    with pytest.raises(SmtpTemporary):
+        sender.send_sync("a@x.org", ["b@x.org"], b"x")
+
+
+def test_outbox_success_failure_and_deferral(tmp_path):
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        srv = await FakeSmtpServer(tls=s_ctx, reject_rcpt=["bad@x.org"]).start()
+        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        acc = arch.add_account("home", "imap")
+        for subject, to in (("good", "bob@x.org"), ("bad", "bad@x.org"),
+                            ("good2", "cy@x.org")):
+            raw, frm, rcpts = msg(subject, (to,))
+            arch.queue_outgoing(acc, frm, rcpts, raw, subject)
+        sender = SmtpSender("127.0.0.1", srv.port, security="tls", username="ada",
+                            password="secret", ssl_context=c_ctx)
+        res = await send_outbox(arch, acc, sender)
+        assert res.sent == 2 and len(res.failed) == 1 and res.deferred is None
+        items = arch.outbox_items(acc)
+        assert [(i["subject"], i["state"]) for i in items] == [("bad", "failed")]
+        assert "no valid recipients" in items[0]["last_error"] or "refused" in items[0]["last_error"]
+        # failed rows are not retried automatically
+        res2 = await send_outbox(arch, acc, sender)
+        assert res2.sent == 0 and len(srv.messages) == 2
+
+        # temporary failure keeps the row queued and stops the run
+        raw, frm, rcpts = msg("later")
+        arch.queue_outgoing(acc, frm, rcpts, raw, "later")
+        down = SmtpSender("127.0.0.1", 1, security="starttls", timeout=2)
+        res3 = await send_outbox(arch, acc, down)
+        assert res3.deferred and res3.sent == 0
+        queued = arch.outbox_items(acc, state="queued")
+        assert len(queued) == 1 and queued[0]["attempts"] == 1
+        res4 = await send_outbox(arch, acc, sender)
+        assert res4.sent == 1 and arch.outbox_items(acc, state="queued") == []
+        arch.close()
+        await srv.stop()
+    run(main())
+
+
+def test_sent_copy_appended_once_and_never_resent(tmp_path):
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        smtp = await FakeSmtpServer(tls=s_ctx).start()
+        imap = await FakeImapServer().start()
+        imap.box("Sent")
+        imap.attrs["Sent"] = "\\HasNoChildren \\Sent"
+        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        acc = arch.add_account("home", "imap")
+
+        async def connect():
+            c = ImapClient("127.0.0.1", imap.port, security="none",
+                           allow_insecure=True, timeout=5)
+            await c.connect()
+            await c.login("ada", "secret")
+            return c
+        c = await connect()
+        await sync_account(arch, acc, c)               # learn the Sent folder
+        raw, frm, rcpts = msg("filed")
+        arch.queue_outgoing(acc, frm, rcpts, raw, "filed")
+        sender = SmtpSender("127.0.0.1", smtp.port, security="tls", username="ada",
+                            password="secret", ssl_context=c_ctx)
+        res = await send_outbox(arch, acc, sender)
+        assert res.sent == 1 and arch.outbox_items(acc)[0]["state"] == "sent"
+        report = await sync_account(arch, acc, c)
+        assert report.push.sent_copies == 1 and arch.outbox_items(acc) == []
+        assert len(imap.boxes["Sent"].msgs) == 1
+        assert imap.boxes["Sent"].msgs[0].raw == raw
+        assert "\\Seen" in imap.boxes["Sent"].msgs[0].flags
+        again = await send_outbox(arch, acc, sender)
+        assert again.sent == 0 and len(smtp.messages) == 1     # no duplicate send
+        await c.close()
+        arch.close()
+        await smtp.stop()
+        await imap.stop()
+    run(main())

@@ -21,6 +21,20 @@ class AccountConfig:
     port: int = 993
     security: str = "tls"
     allow_insecure: bool = False
+    email: str = ""                  # sender address; empty = cannot send
+    display_name: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_security: str = "starttls"
+    smtp_username: str = ""          # empty = same as IMAP username
+
+    @property
+    def can_send(self):
+        return bool(self.email and self.smtp_host)
+
+    def sender_address(self):
+        from email.utils import formataddr
+        return formataddr((self.display_name, self.email))
 
     def validate(self):
         if not self.name or not self.host or not self.username:
@@ -29,8 +43,12 @@ class AccountConfig:
             raise ConfigError("security must be one of %s" % (SECURITY_MODES,))
         if self.security == "none" and not self.allow_insecure:
             raise ConfigError("security 'none' needs allow_insecure = true")
-        if not 0 < int(self.port) < 65536:
+        if not 0 < int(self.port) < 65536 or not 0 < int(self.smtp_port) < 65536:
             raise ConfigError("invalid port")
+        if self.smtp_security not in SECURITY_MODES:
+            raise ConfigError("smtp_security must be one of %s" % (SECURITY_MODES,))
+        if self.smtp_security == "none" and self.smtp_host and not self.allow_insecure:
+            raise ConfigError("smtp_security 'none' needs allow_insecure = true")
 
 
 @dataclass

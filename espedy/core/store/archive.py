@@ -335,6 +335,64 @@ class Archive:
         with self.transaction():
             self._conn.execute("DELETE FROM pending_op WHERE id = ?", (op_id,))
 
+    # -- outgoing mail -------------------------------------------------------
+
+    def queue_outgoing(self, account_id, mail_from, rcpts, raw: bytes, subject=""):
+        with self.transaction():
+            cur = self._conn.execute(
+                "INSERT INTO outbox(account_id, mail_from, rcpts, subject, raw, "
+                "state, created) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                (account_id, mail_from, json.dumps(list(rcpts)), subject, raw,
+                 int(time.time())))
+        return cur.lastrowid
+
+    def outbox_items(self, account_id=None, state=None):
+        """Return dicts (no raw bytes) ordered oldest first."""
+        sql = ("SELECT id, account_id, mail_from, rcpts, subject, state, "
+               "attempts, last_error, created FROM outbox")
+        where, args = [], []
+        if account_id is not None:
+            where.append("account_id = ?")
+            args.append(account_id)
+        if state is not None:
+            where.append("state = ?")
+            args.append(state)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        keys = ("id", "account_id", "mail_from", "rcpts", "subject", "state",
+                "attempts", "last_error", "created")
+        out = []
+        for row in self._conn.execute(sql + " ORDER BY id", args):
+            d = dict(zip(keys, row))
+            d["rcpts"] = json.loads(d["rcpts"])
+            out.append(d)
+        return out
+
+    def outbox_raw(self, outbox_id) -> bytes:
+        row = self._conn.execute(
+            "SELECT raw FROM outbox WHERE id = ?", (outbox_id,)).fetchone()
+        if row is None:
+            raise KeyError(outbox_id)
+        return bytes(row[0])
+
+    def outbox_update(self, outbox_id, *, state=None, error=None, attempt=False):
+        with self.transaction():
+            if state is not None:
+                self._conn.execute(
+                    "UPDATE outbox SET state = ? WHERE id = ?", (state, outbox_id))
+            if error is not None:
+                self._conn.execute(
+                    "UPDATE outbox SET last_error = ? WHERE id = ?",
+                    (error, outbox_id))
+            if attempt:
+                self._conn.execute(
+                    "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?",
+                    (outbox_id,))
+
+    def outbox_delete(self, outbox_id):
+        with self.transaction():
+            self._conn.execute("DELETE FROM outbox WHERE id = ?", (outbox_id,))
+
     # -- IMAP mirror support -------------------------------------------------
 
     def local_messages(self, folder_id):

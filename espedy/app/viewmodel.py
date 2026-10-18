@@ -5,7 +5,8 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from espedy.core.mime import RenderedMessage, render_message
+from espedy.core.mime import (Draft, RenderedMessage, build_message, make_forward,
+                              make_reply, render_message)
 from espedy.core.sync import actions
 
 LIST_LIMIT = 2000
@@ -87,6 +88,39 @@ class MailViewModel:
 
     def delete(self, message_id) -> str:
         return actions.delete_message(self.archive, message_id)
+
+    # -- composing -----------------------------------------------------------
+
+    def prepare_draft(self, kind, account_cfg, message_id=None) -> Draft:
+        """*kind*: new, reply, replyall or forward. Needs a sending account."""
+        sender = account_cfg.sender_address()
+        if kind == "new" or message_id is None:
+            return Draft(from_addr=sender)
+        original = render_message(self.archive.raw_message(message_id))
+        if kind == "forward":
+            return make_forward(original, sender)
+        return make_reply(original, sender, reply_all=(kind == "replyall"),
+                          my_addresses=[account_cfg.email])
+
+    def queue_draft(self, draft, account_name) -> int:
+        """Validate and put *draft* in the outbox; raises ComposeError."""
+        raw, env_from, rcpts = build_message(draft)
+        account_id = self.archive.find_account(account_name)
+        if account_id is None:
+            account_id = self.archive.add_account(account_name, "imap")
+        return self.archive.queue_outgoing(account_id, env_from, rcpts, raw,
+                                           draft.subject)
+
+    def outbox_summary(self) -> str:
+        items = self.archive.outbox_items()
+        failed = sum(1 for i in items if i["state"] == "failed")
+        queued = sum(1 for i in items if i["state"] == "queued")
+        parts = []
+        if queued:
+            parts.append("%d to send" % queued)
+        if failed:
+            parts.append("%d FAILED (espedy outbox)" % failed)
+        return ", ".join(parts)
 
     def pending_changes(self) -> int:
         return len(self.archive.pending_ops())

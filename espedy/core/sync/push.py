@@ -16,6 +16,7 @@ from espedy.core.imap import ImapError
 class PushResult:
     done: int = 0
     dropped: list = field(default_factory=list)   # (kind, reason)
+    sent_copies: int = 0
 
 
 async def push_ops(archive, account_id, client) -> PushResult:

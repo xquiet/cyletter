@@ -9,6 +9,7 @@ from espedy.app.config import AccountConfig, ConfigError, Paths, dumps, load_acc
 from espedy.app.secrets import MemoryStore
 from espedy.core.store import kdf
 from tests.fakeimap import FakeImapServer, make_tls_contexts
+from tests.fakesmtp import FakeSmtpServer
 
 MAIL = (b"From: Ada <ada@x.org>\r\nTo: me@x.org\r\nSubject: Hello wumpus\r\n"
         b"Date: Sat, 17 Oct 2026 10:00:00 +0000\r\nMessage-ID: <1@x.org>\r\n"
@@ -31,7 +32,11 @@ class ServerThread:
     def _run(self):
         asyncio.set_event_loop(self.loop)
         self.srv = FakeImapServer(tls=self.ctx_server)
+        self.smtp = FakeSmtpServer(tls=self.ctx_server)
         self.loop.run_until_complete(self.srv.start())
+        self.loop.run_until_complete(self.smtp.start())
+        self.srv.box("Sent")
+        self.srv.attrs["Sent"] = "\\HasNoChildren \\Sent"
         self.ready.set()
         self.loop.run_forever()
 
@@ -41,8 +46,8 @@ class ServerThread:
         return self
 
     def __exit__(self, *exc):
-        fut = asyncio.run_coroutine_threadsafe(self.srv.stop(), self.loop)
-        fut.result(5)
+        asyncio.run_coroutine_threadsafe(self.srv.stop(), self.loop).result(5)
+        asyncio.run_coroutine_threadsafe(self.smtp.stop(), self.loop).result(5)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(5)
 
@@ -159,3 +164,76 @@ def test_config_roundtrip_and_hostile_values(tmp_path):
     path.write_text('[[account]]\nname="a"\nhost="h"\nusername="u"\nsecurity="none"\n')
     with pytest.raises(ConfigError):
         load_accounts(path)
+
+
+def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
+    run, lines, home = env
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        server.deliver("INBOX", MAIL)
+        assert run("init", secrets=secrets) == 0
+        # without sender settings composing is refused
+        assert run("account", "add", "nosmtp", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), secrets=secrets) == 0
+        assert run("compose", "--to", "bob@x.org", "-m", "hi", secrets=secrets) == 1
+        assert "able to send" in capsys.readouterr().err
+        assert run("account", "list", secrets=secrets) == 0
+
+    # fresh profile with a sending account
+    import shutil
+    shutil.rmtree(home)
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        server.deliver("INBOX", MAIL)
+        assert run("init", secrets=secrets) == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), "--email", "ada@x.org",
+                   "--display-name", "Ada L", "--smtp-host", "127.0.0.1",
+                   "--smtp-port", str(server.smtp.port), "--smtp-security", "tls",
+                   secrets=secrets) == 0
+        assert run("sync", secrets=secrets) == 0               # learn folders
+        att = tmp_path / "note.txt"
+        att.write_text("attached text")
+        lines.clear()
+        assert run("compose", "--to", "bob@x.org", "--bcc", "hid@x.org",
+                   "--subject", "Grüße", "-m", "Body wörld", "--attach", str(att),
+                   secrets=secrets) == 0
+        assert "outbox #1" in lines[0]
+        lines.clear()
+        assert run("outbox", secrets=secrets) == 0
+        assert "queued" in lines[0] and "bob@x.org" in lines[0]
+
+        lines.clear()
+        assert run("sync", secrets=secrets) == 0
+        assert any("sent 1 message" in l for l in lines)
+        (mf, rcpts, data), = server.smtp.messages
+        assert mf == "ada@x.org" and rcpts == ["bob@x.org", "hid@x.org"]
+        assert b"hid@x.org" not in data and b"From: Ada L <ada@x.org>" in data
+        assert len(server.srv.boxes["Sent"].msgs) == 1       # filed in the same run
+        assert run("sync", secrets=secrets) == 0
+        assert len(server.srv.boxes["Sent"].msgs) == 1       # and not duplicated
+        assert len(server.smtp.messages) == 1
+        lines.clear()
+        assert run("outbox", secrets=secrets) == 0
+        assert lines == []
+
+        # reply to the stored mail
+        lines.clear()
+        assert run("reply", "1", "-m", "Thanks!", secrets=secrets) == 0
+        assert run("sync", secrets=secrets) == 0
+        reply = server.smtp.messages[-1][2]
+        assert b"Subject: Re: Hello wumpus" in reply and b"In-Reply-To: <1@x.org>" in reply
+        assert server.smtp.messages[-1][1] == ["ada@x.org"]
+        # a hard failure is kept for the user
+        assert run("compose", "--to", "x@x.org", "-m", "z", secrets=secrets) == 0
+        server.smtp.reject_rcpt.add("x@x.org")
+        lines.clear()
+        assert run("sync", secrets=secrets) == 0
+        assert any("FAILED" in l for l in lines)
+        lines.clear()
+        assert run("outbox", secrets=secrets) == 0
+        assert "failed" in lines[0]
+        failed_id = lines[0].split()[0].lstrip("#")
+        assert run("outbox", "delete", failed_id, secrets=secrets) == 0
+        assert run("outbox", "delete", "99", secrets=secrets) == 1

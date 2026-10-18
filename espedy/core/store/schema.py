@@ -73,6 +73,21 @@ CREATE TABLE pending_op (
 );
 """
 
+OUTBOX = """
+CREATE TABLE outbox (
+    id         INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    mail_from  TEXT NOT NULL,
+    rcpts      TEXT NOT NULL,
+    subject    TEXT NOT NULL DEFAULT '',
+    raw        BLOB NOT NULL,
+    state      TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'failed')),
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created    INTEGER NOT NULL
+);
+"""
+
 # Derived data: dropped and rebuilt by Archive.reindex(); optional because the
 # distribution's SQLCipher build may lack FTS5.
 FTS = """
@@ -81,3 +96,5 @@ CREATE VIRTUAL TABLE message_fts USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 """
+
+TABLES = TABLES + OUTBOX

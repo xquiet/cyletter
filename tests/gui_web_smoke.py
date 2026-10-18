@@ -122,6 +122,31 @@ def main():
     check("status mentions waiting changes", "waiting for sync" in win.status.value()
           if hasattr(win.status, "value") else True)
 
+    # composing: a reply draft is prepared from the stored mail and queued
+    from espedy.app.config import AccountConfig, save_accounts
+    save_accounts(app.paths.config_file, [AccountConfig(
+        "home", "h", "u", email="me@x.org", smtp_host="smtp.x.org")])
+    mid2 = arch.add_message(inbox, MAIL.replace(b"Subject: Quarterly wumpus",
+                                                b"Subject: Second"), uid=2)
+    win.show_folder(inbox)
+    win.show_message(mid2)
+    seen = []
+
+    def fake_dialog(draft, account_name):
+        seen.append((draft.subject, draft.to, account_name))
+        draft.body = "answer" + draft.body
+        win.vm.queue_draft(draft, account_name)
+        return True
+    win._compose_dialog = fake_dialog
+    win.act_compose("reply")
+    check("reply draft prepared", seen == [("Re: Second", ["Ada <ada@x.org>"], "home")], seen)
+    (item,) = arch.outbox_items()
+    check("reply queued in outbox", item["state"] == "queued"
+          and item["rcpts"] == ["ada@x.org"] and item["mail_from"] == "me@x.org", item)
+    win.current_message = None
+    win.act_compose("reply")
+    check("reply needs a selected message", len(seen) == 1)
+
     print()
     sys.stdout.flush()
     if FAILS:

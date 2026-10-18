@@ -9,7 +9,10 @@ import asyncio
 import os
 import webbrowser
 
+from espedy.core.mime import ComposeError
+
 from .cli import App, CliError
+from .config import load_accounts
 from .viewmodel import MailViewModel, SyncRunner
 
 SAFE_LINK_SCHEMES = ("http://", "https://", "mailto:")
@@ -60,6 +63,11 @@ class MainWindow:
         self.mi_read = bar.addItem(msg_menu, "Mark as &read", icon_name="mail-mark-read")
         self.mi_flag = bar.addItem(msg_menu, "&Flag / unflag", icon_name="mail-mark-important")
         self.mi_delete = bar.addItem(msg_menu, "&Delete", icon_name="edit-delete")
+        new_menu = bar.addMenu("&Compose")
+        self.mi_new = bar.addItem(new_menu, "&New message", icon_name="mail-message-new")
+        self.mi_reply = bar.addItem(new_menu, "&Reply", icon_name="mail-reply-sender")
+        self.mi_replyall = bar.addItem(new_menu, "Reply to &all", icon_name="mail-reply-all")
+        self.mi_forward = bar.addItem(new_menu, "&Forward", icon_name="mail-forward")
 
         split = f.createPaned(root, yui.YUIDimension.YD_HORIZ)
         left = f.createVBox(split)
@@ -228,6 +236,101 @@ class MainWindow:
             return
         self.after_change("updated")
 
+    # -- composing ---------------------------------------------------------
+
+    def sending_account(self):
+        """Config of the account owning the current folder, else the first
+        account that can send; None when nothing can send."""
+        accounts = [a for a in load_accounts(self.app.paths.config_file)
+                    if a.can_send]
+        if not accounts:
+            return None
+        if self.current_folder is not None:
+            info = self.vm.archive.folder_info(self.current_folder)
+            if info is not None:
+                names = {aid: name for aid, name, _k in self.vm.archive.accounts()}
+                for a in accounts:
+                    if a.name == names.get(info["account_id"]):
+                        return a
+        return accounts[0]
+
+    def act_compose(self, kind):
+        acc = self.sending_account()
+        if acc is None:
+            self.set_status("no account can send: set email and smtp_host "
+                            "(espedy account add --email ... --smtp-host ...)")
+            return
+        if kind != "new" and self.current_message is None:
+            self.set_status("select a message first")
+            return
+        draft = self.vm.prepare_draft(kind, acc, self.current_message)
+        if self._compose_dialog(draft, acc.name):
+            self.set_status("queued for sending; %s" % self.vm.outbox_summary())
+            self.sync_requested = self.auto_sync
+
+    def _compose_dialog(self, draft, account_name):
+        """Edit *draft* in a popup; queue it on Send. Returns True when queued."""
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, "From: %s" % draft.from_addr)
+        to = f.createInputField(box, "To")
+        to.setValue(", ".join(draft.to))
+        cc = f.createInputField(box, "Cc")
+        cc.setValue(", ".join(draft.cc))
+        bcc = f.createInputField(box, "Bcc")
+        subject = f.createInputField(box, "Subject")
+        subject.setValue(draft.subject)
+        body = f.createMultiLineEdit(box, "Message")
+        body.setValue(draft.body)
+        body.setStretchable(yui.YUIDimension.YD_VERT, True)
+        attach_label = f.createLabel(box, "Attachments: none")
+        error = f.createLabel(box, "")
+        row = f.createHBox(box)
+        b_attach = f.createPushButton(row, "&Attach...")
+        f.createHStretch(row)
+        b_send = f.createPushButton(row, "&Send")
+        b_cancel = f.createPushButton(row, "&Cancel")
+
+        def split(text):
+            return [p.strip() for p in text.split(",") if p.strip()]
+
+        queued = False
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() != yui.YEventType.WidgetEvent:
+                continue
+            w = ev.widget()
+            if w == b_cancel:
+                break
+            if w == b_attach:
+                path = self.ui.app().askForExistingFile("", "*", "Attach file")
+                if path:
+                    try:
+                        with open(path, "rb") as fh:
+                            draft.attachments.append(
+                                (os.path.basename(path), fh.read(), None))
+                    except OSError as exc:
+                        error.setText("cannot read file: %s" % exc)
+                        continue
+                    attach_label.setText("Attachments: " + ", ".join(
+                        a[0] for a in draft.attachments))
+            elif w == b_send:
+                draft.to, draft.cc, draft.bcc = (
+                    split(to.value()), split(cc.value()), split(bcc.value()))
+                draft.subject, draft.body = subject.value(), body.value()
+                try:
+                    self.vm.queue_draft(draft, account_name)
+                except ComposeError as exc:
+                    error.setText("cannot send: %s" % exc)
+                    continue
+                queued = True
+                break
+        dlg.destroy()
+        return queued
+
     def start_sync(self):
         if self.runner.start(self._sync_fn):
             self.set_status("syncing...")
@@ -267,6 +370,14 @@ class MainWindow:
                 self.act_on_message("flag")
             elif item is self.mi_delete:
                 self.act_on_message("delete")
+            elif item is self.mi_new:
+                self.act_compose("new")
+            elif item is self.mi_reply:
+                self.act_compose("reply")
+            elif item is self.mi_replyall:
+                self.act_compose("replyall")
+            elif item is self.mi_forward:
+                self.act_compose("forward")
         elif et == yui.YEventType.WidgetEvent:
             w = ev.widget()
             if w == self.tree:

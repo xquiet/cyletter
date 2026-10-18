@@ -13,6 +13,9 @@ from email.parser import BytesParser
 
 from espedy.core.imap import ImapClient, ImapError
 from espedy.core.store import Archive, ArchiveError, WrongPassphrase
+from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
+                              make_reply, render_message)
+from espedy.core.smtp import SmtpError, SmtpSender, send_outbox
 from espedy.core.sync import ActionError, actions, sync_account
 
 from .config import AccountConfig, ConfigError, Paths, load_accounts, save_accounts
@@ -96,6 +99,7 @@ class App:
         acc_id = arch.find_account(acc.name)
         if acc_id is None:
             acc_id = arch.add_account(acc.name, "imap")
+        await self._send_one(arch, acc, acc_id)
         client = ImapClient(acc.host, acc.port, security=acc.security,
                             allow_insecure=acc.allow_insecure,
                             ssl_context=self._ssl_context(acc))
@@ -115,6 +119,30 @@ class App:
             self.out("  %-30s +%d -%d ~%d%s" % (
                 name, r.added, r.removed, r.flags_changed,
                 "  (reset)" if r.reset else ""))
+
+    def _sender(self, acc):
+        if not acc.can_send:
+            raise CliError("account %s has no email/smtp_host configured" % acc.name)
+        user = acc.smtp_username or acc.username
+        password = self.secrets.get("smtp:" + acc.name) or \
+            self.secrets.get("imap:" + acc.name)
+        return SmtpSender(acc.smtp_host, acc.smtp_port, security=acc.smtp_security,
+                          username=user, password=password,
+                          ssl_context=self._ssl_context(acc),
+                          allow_insecure=acc.allow_insecure)
+
+    async def _send_one(self, arch, acc, acc_id):
+        if not acc.can_send or not arch.outbox_items(acc_id, state="queued"):
+            return
+        res = await send_outbox(arch, acc_id, self._sender(acc))
+        if res.sent:
+            self.out("  sent %d message(s)" % res.sent)
+        for oid, reason in res.failed:
+            self.out("  outbox #%d FAILED: %s" % (oid, reason))
+        for oid, reason in res.warnings:
+            self.out("  outbox #%d warning: %s" % (oid, reason))
+        if res.deferred:
+            self.out("  sending deferred: %s" % res.deferred)
 
     def _ssl_context(self, acc):
         cafile = os.environ.get("ESPEDY_CAFILE")
@@ -180,6 +208,70 @@ class App:
             if n:
                 self.out("%d change(s) waiting for 'espedy sync'" % n)
 
+    # -- composing ---------------------------------------------------------
+
+    def _account_for_send(self, name):
+        accounts = [a for a in load_accounts(self.paths.config_file) if a.can_send]
+        if name:
+            accounts = [a for a in accounts if a.name == name]
+        if not accounts:
+            raise CliError("no account able to send (set --email and --smtp-host)")
+        if len(accounts) > 1:
+            raise CliError("several accounts can send; choose with --account")
+        return accounts[0]
+
+    def queue_draft(self, arch, acc, draft):
+        raw, env_from, rcpts = build_message(draft)
+        acc_id = arch.find_account(acc.name)
+        oid = arch.queue_outgoing(acc_id, env_from, rcpts, raw, draft.subject)
+        self.out("queued as outbox #%d; 'espedy sync' sends it" % oid)
+        return oid
+
+    def compose(self, account, to, cc, bcc, subject, body, attach):
+        acc = self._account_for_send(account)
+        files = []
+        for path in attach or []:
+            with open(path, "rb") as fh:
+                files.append((os.path.basename(path), fh.read(), None))
+        draft = Draft(from_addr=acc.sender_address(), to=to or [], cc=cc or [],
+                      bcc=bcc or [], subject=subject or "", body=body,
+                      attachments=files)
+        with self.open_archive() as arch:
+            self.queue_draft(arch, acc, draft)
+
+    def reply(self, message_id, body, reply_all=False, forward_to=None,
+              account=None):
+        with self.open_archive() as arch:
+            if arch.message_row(message_id) is None:
+                raise CliError("no such message: %d" % message_id)
+            orig = render_message(arch.raw_message(message_id))
+            acc = self._account_for_send(account)
+            if forward_to is not None:
+                draft = make_forward(orig, acc.sender_address())
+                draft.to = forward_to
+            else:
+                draft = make_reply(orig, acc.sender_address(), reply_all=reply_all,
+                                   my_addresses=[acc.email])
+            if body:
+                draft.body = body + draft.body
+            self.queue_draft(arch, acc, draft)
+
+    def outbox(self, action=None, outbox_id=None):
+        with self.open_archive() as arch:
+            if action in ("retry", "delete"):
+                ids = {i["id"] for i in arch.outbox_items()}
+                if outbox_id not in ids:
+                    raise CliError("no such outbox entry: %s" % outbox_id)
+                if action == "delete":
+                    arch.outbox_delete(outbox_id)
+                else:
+                    arch.outbox_update(outbox_id, state="queued", error="")
+            for i in arch.outbox_items():
+                self.out("#%d  %-6s  %s  to %s%s" % (
+                    i["id"], i["state"], i["subject"] or "(no subject)",
+                    ", ".join(i["rcpts"]),
+                    "   [%s]" % i["last_error"] if i["last_error"] else ""))
+
     def search(self, text):
         with self.open_archive() as arch:
             for mid in arch.search(text):
@@ -205,6 +297,13 @@ def build_parser():
                      default="tls")
     add.add_argument("--allow-insecure", action="store_true",
                      help="permit security=none (clear text!)")
+    add.add_argument("--email", default="", help="your address, needed to send")
+    add.add_argument("--display-name", default="")
+    add.add_argument("--smtp-host", default="")
+    add.add_argument("--smtp-port", type=int, default=587)
+    add.add_argument("--smtp-security", choices=("tls", "starttls", "none"),
+                     default="starttls")
+    add.add_argument("--smtp-user", default="")
     asub.add_parser("list")
     s = sub.add_parser("sync", help="download mail")
     s.add_argument("accounts", nargs="*")
@@ -220,6 +319,27 @@ def build_parser():
     mv = sub.add_parser("move", help="move a message to another folder")
     mv.add_argument("id", type=int)
     mv.add_argument("folder")
+    co = sub.add_parser("compose", help="queue a new message in the outbox")
+    co.add_argument("--account")
+    co.add_argument("--to", action="append")
+    co.add_argument("--cc", action="append")
+    co.add_argument("--bcc", action="append")
+    co.add_argument("--subject", default="")
+    co.add_argument("-m", "--message", help="body text; default reads stdin")
+    co.add_argument("--attach", action="append", metavar="FILE")
+    rp = sub.add_parser("reply", help="queue a reply to a stored message")
+    rp.add_argument("id", type=int)
+    rp.add_argument("--all", action="store_true", help="reply to all")
+    rp.add_argument("--account")
+    rp.add_argument("-m", "--message", help="text placed above the quote")
+    fw = sub.add_parser("forward", help="queue a forward of a stored message")
+    fw.add_argument("id", type=int)
+    fw.add_argument("--to", action="append", required=True)
+    fw.add_argument("--account")
+    fw.add_argument("-m", "--message")
+    ob = sub.add_parser("outbox", help="list/retry/delete queued outgoing mail")
+    ob.add_argument("action", nargs="?", choices=("retry", "delete"))
+    ob.add_argument("id", nargs="?", type=int)
     se = sub.add_parser("search", help="search stored mail")
     se.add_argument("text")
     return p
@@ -240,7 +360,9 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
                     prompt("IMAP password for %s: " % args.user)
                 app.account_add(AccountConfig(
                     args.name, args.host, args.user, port, args.security,
-                    args.allow_insecure), pw)
+                    args.allow_insecure, args.email, args.display_name,
+                    args.smtp_host, args.smtp_port, args.smtp_security,
+                    args.smtp_user), pw)
             else:
                 app.account_list()
         elif args.cmd == "sync":
@@ -260,7 +382,19 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             app.act(args.cmd, args.id)
         elif args.cmd == "move":
             app.act("move", args.id, args.folder)
-    except (CliError, ActionError, ConfigError, SecretError, ArchiveError, ImapError,
+        elif args.cmd == "compose":
+            body = args.message if args.message is not None else sys.stdin.read()
+            app.compose(args.account, args.to, args.cc, args.bcc, args.subject,
+                        body, args.attach)
+        elif args.cmd == "reply":
+            app.reply(args.id, args.message, reply_all=args.all,
+                      account=args.account)
+        elif args.cmd == "forward":
+            app.reply(args.id, args.message, forward_to=args.to,
+                      account=args.account)
+        elif args.cmd == "outbox":
+            app.outbox(args.action, args.id)
+    except (CliError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
         print("espedy: %s" % exc, file=sys.stderr)
         return 1

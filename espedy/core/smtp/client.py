@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""SMTP submission (RFC 6409) over smtplib, run in a worker thread."""
+
+import asyncio
+import smtplib
+import ssl
+
+SECURITY_MODES = ("tls", "starttls", "none")
+
+
+class SmtpError(Exception):
+    pass
+
+
+class SmtpTemporary(SmtpError):
+    """Try again later (connection trouble, 4xx replies)."""
+
+
+class SmtpPermanent(SmtpError):
+    """Do not retry: the server refused the message (5xx, no valid recipient)."""
+
+
+class InsecureSmtp(SmtpError):
+    pass
+
+
+class SmtpSender:
+    def __init__(self, host, port=587, *, security="starttls", username=None,
+                 password=None, ssl_context=None, allow_insecure=False,
+                 timeout=30.0, local_hostname=None):
+        if security not in SECURITY_MODES:
+            raise ValueError("security must be one of %s" % (SECURITY_MODES,))
+        if security == "none" and not allow_insecure:
+            raise InsecureSmtp("plaintext SMTP needs allow_insecure=True")
+        self.host, self.port, self.security = host, port, security
+        self.username, self.password = username, password
+        self.allow_insecure = allow_insecure
+        self._ctx = ssl_context
+        self.timeout, self.local_hostname = timeout, local_hostname
+
+    def send_sync(self, mail_from, rcpts, raw: bytes) -> dict:
+        """Send one message; return ``{rcpt: (code, reason)}`` for refused ones."""
+        ctx = self._ctx or ssl.create_default_context()
+        smtp = None
+        try:
+            if self.security == "tls":
+                smtp = smtplib.SMTP_SSL(self.host, self.port, timeout=self.timeout,
+                                        context=ctx, local_hostname=self.local_hostname)
+            else:
+                smtp = smtplib.SMTP(self.host, self.port, timeout=self.timeout,
+                                    local_hostname=self.local_hostname)
+            smtp.ehlo()
+            encrypted = self.security == "tls"
+            if self.security == "starttls":
+                if not smtp.has_extn("starttls"):
+                    raise InsecureSmtp("server does not offer STARTTLS")
+                smtp.starttls(context=ctx)
+                smtp.ehlo()
+                encrypted = True
+            if self.username:
+                if not encrypted and not self.allow_insecure:
+                    raise InsecureSmtp("refusing to send credentials in clear text")
+                smtp.login(self.username, self.password or "")
+            return smtp.sendmail(mail_from, list(rcpts), raw)
+        except smtplib.SMTPRecipientsRefused as exc:
+            raise SmtpPermanent("all recipients refused: %s" % exc.recipients) from exc
+        except smtplib.SMTPAuthenticationError as exc:
+            raise SmtpPermanent("authentication failed: %s" % exc) from exc
+        except smtplib.SMTPResponseException as exc:
+            kind = SmtpTemporary if 400 <= exc.smtp_code < 500 else SmtpPermanent
+            raise kind("%d %s" % (exc.smtp_code, exc.smtp_error.decode(
+                "utf-8", "replace") if isinstance(exc.smtp_error, bytes)
+                else exc.smtp_error)) from exc
+        except (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError,
+                OSError, ssl.SSLError) as exc:
+            if isinstance(exc, ssl.SSLCertVerificationError):
+                raise SmtpPermanent("certificate rejected: %s" % exc) from exc
+            raise SmtpTemporary("connection problem: %s" % exc) from exc
+        finally:
+            if smtp is not None:
+                try:
+                    smtp.quit()
+                except Exception:
+                    pass
+
+    async def send(self, mail_from, rcpts, raw: bytes) -> dict:
+        return await asyncio.to_thread(self.send_sync, mail_from, rcpts, raw)

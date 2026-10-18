@@ -84,6 +84,9 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
     results = SyncReport()
     if push:
         results.push = await push_ops(archive, account_id, client)
+        from espedy.core.smtp import append_sent_copies
+        results.push.sent_copies = await append_sent_copies(
+            archive, account_id, client)
     for info in await client.list_folders():
         if any(a.lower() in ("\\noselect", "\\nonexistent")
                for a in info.attributes):

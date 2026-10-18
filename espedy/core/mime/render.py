@@ -29,6 +29,9 @@ class RenderedMessage:
     to: str = ""
     cc: str = ""
     date: str = ""
+    message_id: str = ""
+    references: str = ""
+    reply_to: str = ""
     html: str = ""                     # always set: real HTML or <pre> text
     text: str = ""                     # always set: plain text view
     has_html: bool = False
@@ -83,7 +86,10 @@ def render_message(raw: bytes) -> RenderedMessage:
                                html=text_to_html("(unparseable message)"))
     out = RenderedMessage(subject=_hdr(msg, "Subject"), sender=_hdr(msg, "From"),
                           to=_hdr(msg, "To"), cc=_hdr(msg, "Cc"),
-                          date=_hdr(msg, "Date"))
+                          date=_hdr(msg, "Date"),
+                          message_id=_hdr(msg, "Message-ID").strip(),
+                          references=" ".join(_hdr(msg, "References").split()),
+                          reply_to=_hdr(msg, "Reply-To"))
     plain = html = None
     try:
         p = msg.get_body(preferencelist=("plain",))
