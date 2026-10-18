@@ -1,0 +1,444 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Asyncio IMAP4rev1 client with IDLE, CONDSTORE and QRESYNC."""
+
+import asyncio
+import base64
+import re
+import ssl
+from dataclasses import dataclass, field
+
+from . import utf7
+from .parser import (ProtocolError, Response, fetch_dict, parse_response,
+                     parse_uid_set, quote)
+
+MAX_LITERAL = 256 * 1024 * 1024
+LINE_LIMIT = 1024 * 1024
+_LITERAL_TAIL = re.compile(rb"\{(\d+)\+?\}$")
+
+
+class ImapError(Exception):
+    pass
+
+
+class ImapCommandError(ImapError):
+    def __init__(self, status, text, code=None):
+        super().__init__("%s %s" % (status, text))
+        self.status, self.text, self.code = status, text, code
+
+
+class InsecureConnection(ImapError):
+    """Credentials refused because the connection is not encrypted."""
+
+
+@dataclass
+class FolderInfo:
+    name: str            # decoded (UTF-8) name
+    raw_name: str        # as on the wire (modified UTF-7)
+    delimiter: str | None
+    attributes: list[str]
+
+
+@dataclass
+class SelectResult:
+    exists: int = 0
+    uidvalidity: int | None = None
+    uidnext: int | None = None
+    highestmodseq: int | None = None
+    flags: list[str] = field(default_factory=list)
+    permanent_flags: list[str] = field(default_factory=list)
+    read_only: bool = False
+    nomodseq: bool = False
+    vanished: list[int] = field(default_factory=list)   # QRESYNC resync
+    changed: list[dict] = field(default_factory=list)   # QRESYNC resync
+
+
+@dataclass
+class CommandResult:
+    status: str
+    text: str
+    code: tuple | None
+    untagged: list[Response]
+
+
+class ImapClient:
+    def __init__(self, host, port=993, *, security="tls", ssl_context=None,
+                 allow_insecure=False, timeout=60.0):
+        if security not in ("tls", "starttls", "none"):
+            raise ValueError("security must be tls, starttls or none")
+        if security == "none" and not allow_insecure:
+            raise InsecureConnection("plaintext IMAP needs allow_insecure=True")
+        self.host, self.port, self.security = host, port, security
+        self._ctx = ssl_context
+        self._timeout = timeout
+        self._reader = self._writer = None
+        self._tagno = 0
+        self._lock = asyncio.Lock()
+        self.capabilities: set[str] = set()
+        self.encrypted = False
+        self.selected: str | None = None
+        self.greeting: Response | None = None
+        self.enabled: set[str] = set()
+
+    # -- connection --------------------------------------------------------
+
+    async def connect(self):
+        if self.security == "tls":
+            ctx = self._ctx or ssl.create_default_context()
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port, ssl=ctx,
+                                        server_hostname=self.host,
+                                        limit=LINE_LIMIT), self._timeout)
+            self.encrypted = True
+        else:
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port,
+                                        limit=LINE_LIMIT), self._timeout)
+        self.greeting = await self._read_response()
+        if self.greeting.kind not in ("OK", "PREAUTH"):
+            raise ImapError("server refused connection: %s" % self.greeting.text)
+        self._absorb(self.greeting)
+        if not self.capabilities:
+            await self.capability()
+        if self.security == "starttls":
+            await self._starttls()
+
+    async def _starttls(self):
+        if "STARTTLS" not in self.capabilities:
+            raise InsecureConnection("server does not offer STARTTLS")
+        await self.command("STARTTLS")
+        ctx = self._ctx or ssl.create_default_context()
+        await self._writer.start_tls(ctx, server_hostname=self.host)
+        self.encrypted = True
+        self.capabilities.clear()
+        await self.capability()
+
+    async def logout(self):
+        try:
+            await self.command("LOGOUT")
+        except (ImapError, ConnectionError, asyncio.IncompleteReadError):
+            pass
+        await self.close()
+
+    async def close(self):
+        if self._writer is not None:
+            self._writer.close()
+            try:
+                await self._writer.wait_closed()
+            except Exception:
+                pass
+            self._writer = self._reader = None
+
+    # -- low level ---------------------------------------------------------
+
+    async def _read_response(self, first_timeout="default") -> Response:
+        """Read one response; *first_timeout* None waits forever for it."""
+        parts, literals = [], []
+        wait = self._timeout if first_timeout == "default" else first_timeout
+        while True:
+            line = await asyncio.wait_for(self._reader.readline(), wait)
+            wait = self._timeout
+            if not line.endswith(b"\r\n"):
+                raise ConnectionError("connection closed by server")
+            line = line[:-2]
+            if b"\x00" in line:
+                raise ProtocolError("NUL byte in response")
+            m = _LITERAL_TAIL.search(line)
+            if m:
+                n = int(m.group(1))
+                if n > MAX_LITERAL:
+                    raise ProtocolError("literal too large: %d" % n)
+                data = await asyncio.wait_for(
+                    self._reader.readexactly(n), self._timeout)
+                literals.append(data)
+                parts.append(line[:m.start()].decode("latin-1")
+                             + "\x00%d\x00" % (len(literals) - 1))
+                continue
+            parts.append(line.decode("latin-1"))
+            break
+        return parse_response("".join(parts), literals)
+
+    def _next_tag(self):
+        self._tagno += 1
+        return "E%04d" % self._tagno
+
+    def _absorb(self, resp: Response):
+        """Track connection-level state announced by any response."""
+        if resp.kind == "CAPABILITY":
+            self.capabilities = {str(x).upper() for x in resp.data}
+        elif resp.code and resp.code[0] == "CAPABILITY":
+            self.capabilities = {str(x).upper() for x in resp.code[1]}
+        elif resp.kind == "ENABLED":
+            self.enabled |= {str(x).upper() for x in resp.data}
+
+    async def command(self, name, *args) -> CommandResult:
+        """Run one command. ``str`` args are sent verbatim, ``bytes`` as literals."""
+        async with self._lock:
+            return await self._command(name, *args)
+
+    async def _command(self, name, *args, on_continuation=None):
+        tag = self._next_tag()
+        line = "%s %s" % (tag, name)
+        untagged: list[Response] = []
+        literal_plus = "LITERAL+" in self.capabilities
+        for arg in args:
+            if isinstance(arg, bytes):
+                marker = "{%d%s}" % (len(arg), "+" if literal_plus else "")
+                self._writer.write((line + " " + marker + "\r\n").encode("latin-1"))
+                await self._writer.drain()
+                if not literal_plus:
+                    await self._await_continuation(tag, untagged)
+                self._writer.write(arg)
+                line = ""
+            else:
+                line = (line + " " + arg) if line else arg
+        self._writer.write((line + "\r\n").encode("latin-1"))
+        await self._writer.drain()
+        if on_continuation is not None:
+            await self._await_continuation(tag, untagged)
+            self._writer.write(on_continuation + b"\r\n")
+            await self._writer.drain()
+        return await self._finish(tag, untagged)
+
+    async def _await_continuation(self, tag, untagged):
+        while True:
+            resp = await self._read_response()
+            if resp.kind == "CONTINUE":
+                return
+            if resp.tag == tag:
+                raise ImapCommandError(resp.kind, resp.text, resp.code)
+            self._absorb(resp)
+            untagged.append(resp)
+
+    async def _finish(self, tag, untagged, first=None):
+        while True:
+            if first is not None:
+                resp, first = await first, None
+            else:
+                resp = await self._read_response()
+            if resp.tag is None and resp.kind != "CONTINUE":
+                self._absorb(resp)
+                untagged.append(resp)
+            elif resp.tag == tag:
+                self._absorb(resp)
+                if resp.kind != "OK":
+                    raise ImapCommandError(resp.kind, resp.text, resp.code)
+                return CommandResult(resp.kind, resp.text, resp.code, untagged)
+            else:
+                raise ProtocolError("unexpected response: %r" % (resp,))
+
+    # -- session -----------------------------------------------------------
+
+    async def capability(self):
+        await self.command("CAPABILITY")
+        return self.capabilities
+
+    async def login(self, user, password):
+        self._require_secure()
+        if "LOGINDISABLED" in self.capabilities:
+            raise ImapError("server has disabled LOGIN")
+        res = await self.command("LOGIN", _arg(user), _arg(password))
+        self._after_auth(res)
+
+    async def authenticate(self, mechanism, initial: bytes):
+        """SASL with a single client response (PLAIN, XOAUTH2, OAUTHBEARER)."""
+        self._require_secure()
+        b64 = base64.b64encode(initial)
+        async with self._lock:
+            if "SASL-IR" in self.capabilities:
+                res = await self._command(
+                    "AUTHENTICATE", "%s %s" % (mechanism, b64.decode("ascii")))
+            else:
+                res = await self._command(
+                    "AUTHENTICATE", mechanism, on_continuation=b64)
+        self._after_auth(res)
+
+    async def authenticate_plain(self, user, password):
+        await self.authenticate(
+            "PLAIN", b"\x00" + user.encode() + b"\x00" + password.encode())
+
+    def _after_auth(self, res):
+        if not any(r.kind == "CAPABILITY" for r in res.untagged) \
+                and not (res.code and res.code[0] == "CAPABILITY"):
+            self.capabilities.clear()
+
+    def _require_secure(self):
+        if not self.encrypted:
+            raise InsecureConnection("refusing to send credentials in clear text")
+
+    async def ensure_capabilities(self):
+        if not self.capabilities:
+            await self.capability()
+
+    async def enable(self, *caps):
+        caps = [c for c in caps if c.upper() in self.capabilities]
+        if caps and "ENABLE" in self.capabilities:
+            await self.command("ENABLE", " ".join(caps))
+
+    # -- mailboxes ---------------------------------------------------------
+
+    async def list_folders(self, reference="", pattern="*"):
+        res = await self.command("LIST", quote(reference) , quote(pattern))
+        out = []
+        for r in res.untagged:
+            if r.kind == "LIST" and len(r.data) >= 3:
+                attrs, delim, name = r.data[0], r.data[1], r.data[2]
+                if isinstance(name, bytes):
+                    name = name.decode("latin-1")
+                out.append(FolderInfo(utf7.decode(name), name, delim,
+                                      [str(a) for a in attrs]))
+        return out
+
+    async def select(self, mailbox, *, readonly=False, qresync=None):
+        """SELECT/EXAMINE. *qresync* = (uidvalidity, highestmodseq) to resync."""
+        raw = utf7.encode(mailbox)
+        cmd = "EXAMINE" if readonly else "SELECT"
+        extra = ""
+        if "CONDSTORE" in self.capabilities and "CONDSTORE" not in self.enabled \
+                and "QRESYNC" not in self.enabled:
+            extra = " (CONDSTORE)"
+        if qresync is not None:
+            if "QRESYNC" not in self.enabled:
+                raise ImapError("QRESYNC not enabled; call enable('QRESYNC')")
+            extra = " (QRESYNC (%d %d))" % qresync
+        res = await self.command(cmd, quote(raw), *([extra.strip()] if extra else []))
+        sel = SelectResult(read_only=readonly)
+        for r in res.untagged:
+            if r.kind == "EXISTS":
+                sel.exists = r.number
+            elif r.kind == "FLAGS" and r.data:
+                sel.flags = [str(f) for f in r.data[0]]
+            elif r.kind == "VANISHED" and len(r.data) >= 2:
+                sel.vanished += parse_uid_set(str(r.data[1]))
+            elif r.kind == "FETCH" and r.data:
+                sel.changed.append(fetch_dict(r.data[0]))
+            elif r.kind == "OK" and r.code:
+                self._select_code(sel, r.code)
+        if res.code:
+            self._select_code(sel, res.code)
+            sel.read_only = sel.read_only or res.code[0] == "READ-ONLY"
+        self.selected = mailbox
+        return sel
+
+    @staticmethod
+    def _select_code(sel, code):
+        name, args = code
+        if name == "UIDVALIDITY":
+            sel.uidvalidity = int(args[0])
+        elif name == "UIDNEXT":
+            sel.uidnext = int(args[0])
+        elif name == "HIGHESTMODSEQ":
+            sel.highestmodseq = int(args[0])
+        elif name == "NOMODSEQ":
+            sel.nomodseq = True
+        elif name == "PERMANENTFLAGS":
+            sel.permanent_flags = [str(f) for f in args[0]]
+
+    async def close_mailbox(self):
+        await self.command("CLOSE")
+        self.selected = None
+
+    async def noop(self):
+        return (await self.command("NOOP")).untagged
+
+    # -- messages ----------------------------------------------------------
+
+    async def uid_search(self, criteria="ALL"):
+        res = await self.command("UID SEARCH", criteria)
+        uids: list[int] = []
+        for r in res.untagged:
+            if r.kind == "SEARCH":
+                uids += [int(x) for x in r.data if isinstance(x, str) and x.isdigit()]
+        return uids
+
+    async def uid_fetch(self, uids, items, *, changed_since=None,
+                        vanished=False):
+        """Return ``{uid: {ITEM: value}}``. *uids* is a set string like "1:*"."""
+        mods = ""
+        if changed_since is not None:
+            mods = " (CHANGEDSINCE %d%s)" % (changed_since,
+                                             " VANISHED" if vanished else "")
+        res = await self.command("UID FETCH", "%s (%s)%s" % (uids, items, mods))
+        out: dict[int, dict] = {}
+        for r in res.untagged:
+            if r.kind == "FETCH" and r.data:
+                d = fetch_dict(r.data[0])
+                if "UID" in d:
+                    out[int(d["UID"])] = d
+        self.last_vanished = [u for r in res.untagged if r.kind == "VANISHED"
+                              and len(r.data) >= 2
+                              for u in parse_uid_set(str(r.data[1]))]
+        return out
+
+    async def uid_store(self, uids, mode, flags, *, unchanged_since=None):
+        """*mode* is "+FLAGS", "-FLAGS" or "FLAGS"; returns raw result."""
+        mods = "" if unchanged_since is None else \
+            "(UNCHANGEDSINCE %d) " % unchanged_since
+        return await self.command(
+            "UID STORE", "%s %s%s.SILENT (%s)" % (uids, mods, mode, " ".join(flags)))
+
+    async def uid_copy(self, uids, mailbox):
+        return await self.command("UID COPY", uids, quote(utf7.encode(mailbox)))
+
+    async def uid_move(self, uids, mailbox):
+        if "MOVE" in self.capabilities:
+            return await self.command("UID MOVE", uids,
+                                      quote(utf7.encode(mailbox)))
+        await self.uid_copy(uids, mailbox)
+        await self.uid_store(uids, "+FLAGS", ["\\Deleted"])
+        return await self.command("EXPUNGE")
+
+    async def append(self, mailbox, raw: bytes, flags=(), internaldate=None):
+        args = [quote(utf7.encode(mailbox))]
+        if flags:
+            args.append("(%s)" % " ".join(flags))
+        if internaldate:
+            args.append('"%s"' % internaldate)
+        args.append(raw)
+        res = await self.command("APPEND", *args)
+        if res.code and res.code[0] == "APPENDUID":
+            return int(res.code[1][0]), int(res.code[1][1])
+        return None
+
+    async def expunge(self):
+        return await self.command("EXPUNGE")
+
+    # -- IDLE --------------------------------------------------------------
+
+    async def idle_wait(self, timeout=29 * 60):
+        """Enter IDLE; return untagged events when one arrives or on timeout."""
+        if "IDLE" not in self.capabilities:
+            raise ImapError("server does not support IDLE")
+        async with self._lock:
+            tag = self._next_tag()
+            self._writer.write(("%s IDLE\r\n" % tag).encode())
+            await self._writer.drain()
+            events: list[Response] = []
+            await self._await_continuation(tag, events)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
+            pending = None
+            while not events:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                if pending is None:
+                    pending = asyncio.ensure_future(
+                        self._read_response(first_timeout=None))
+                done, _ = await asyncio.wait({pending}, timeout=remaining)
+                if not done:
+                    break
+                resp, pending = pending.result(), None
+                if resp.tag is None and resp.kind != "CONTINUE":
+                    self._absorb(resp)
+                    events.append(resp)
+                else:
+                    raise ProtocolError("IDLE ended by server: %r" % (resp,))
+            self._writer.write(b"DONE\r\n")
+            await self._writer.drain()
+            res = await self._finish(tag, events, first=pending)
+            return res.untagged
+
+
+def _arg(s: str):
+    q = quote(s)
+    return q
