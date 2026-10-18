@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import asyncio
+
+import pytest
+
+from espedy.core.imap import ImapClient
+from espedy.core.store import Archive, kdf
+from espedy.core.sync import sync_account, sync_folder
+from tests.fakeimap import FakeImapServer
+
+
+def mail(n, subject=None):
+    return (b"From: s@x.org\r\nTo: me@x.org\r\nSubject: %s\r\n"
+            b"Date: Sat, 17 Oct 2026 10:00:0%d +0000\r\n"
+            b"Message-ID: <%d@x.org>\r\n\r\nbody %d\r\n"
+            % ((subject or "msg %d" % n).encode(), n % 10, n, n))
+
+
+@pytest.fixture(autouse=True)
+def cheap_kdf(monkeypatch):
+    monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
+
+
+MODES = {"qresync": (), "condstore": ("QRESYNC",), "plain": ("QRESYNC", "CONDSTORE")}
+
+
+def scenario(fn):
+    """Run *fn(srv, arch, account, connect)* once per server capability mode."""
+    @pytest.mark.parametrize("mode", list(MODES))
+    def test(tmp_path, mode):
+        async def main():
+            srv = await FakeImapServer(hide=MODES[mode]).start()
+            arch = Archive.create(tmp_path / "a.espedy", "pw")
+            acc = arch.add_account("srv", "imap")
+
+            async def connect():
+                c = ImapClient("127.0.0.1", srv.port, security="none",
+                               allow_insecure=True, timeout=5)
+                await c.connect()
+                c.encrypted = True
+                await c.login("ada", "secret")
+                return c
+            try:
+                await fn(srv, arch, acc, connect)
+            finally:
+                arch.close()
+                await srv.stop()
+        asyncio.run(asyncio.wait_for(main(), 30))
+    test.__name__ = fn.__name__
+    return test
+
+
+def subjects(arch, fid):
+    return [r[3] for r in arch.list_messages(fid)]
+
+
+@scenario
+async def test_initial_then_incremental(srv, arch, acc, connect):
+    for n in range(1, 6):
+        srv.deliver("INBOX", mail(n), flags=["\\Seen"] if n == 1 else [])
+    c = await connect()
+    res = (await sync_account(arch, acc, c, batch=2))["INBOX"]
+    assert (res.added, res.removed, res.flags_changed) == (5, 0, 0)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    assert subjects(arch, fid) == ["msg %d" % n for n in range(1, 6)]
+    assert arch.local_messages(fid)[1][0] == "\\Seen"
+    await c.close()
+
+    # server-side changes while disconnected
+    box = srv.boxes["INBOX"]
+    box.msgs[1].flags.add("\\Flagged")
+    box.modseq += 1
+    box.msgs[1].modseq = box.modseq
+    gone = box.msgs.pop(2)
+    box.modseq += 1
+    box.expunged.append((gone.uid, box.modseq))
+    srv.deliver("INBOX", mail(6))
+
+    c = await connect()
+    res = (await sync_account(arch, acc, c))["INBOX"]
+    assert (res.added, res.removed, res.flags_changed) == (1, 1, 1)
+    assert subjects(arch, fid) == ["msg 1", "msg 2", "msg 4", "msg 5", "msg 6"]
+    assert arch.local_messages(fid)[2][0] == "\\Flagged"
+
+    again = (await sync_account(arch, acc, c))["INBOX"]      # idempotent
+    assert (again.added, again.removed, again.flags_changed) == (0, 0, 0)
+    await c.close()
+
+
+@scenario
+async def test_uidvalidity_reset_redownloads(srv, arch, acc, connect):
+    for n in (1, 2):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    await c.close()
+
+    box = srv.boxes["INBOX"]
+    box.uidvalidity = 2000
+    box.msgs.clear()
+    box.expunged.clear()
+    box.uidnext = 1
+    for n in (7, 8, 9):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    res = (await sync_account(arch, acc, c))["INBOX"]
+    assert res.reset and res.added == 3
+    assert subjects(arch, fid) == ["msg 7", "msg 8", "msg 9"]
+    assert arch.folder_sync_state(fid)[0] == 2000
+    await c.close()
+
+
+@scenario
+async def test_folder_tree_special_use_and_noselect(srv, arch, acc, connect):
+    srv.box("Work/Projects")
+    srv.box("Sent")
+    srv.attrs["Sent"] = "\\HasNoChildren \\Sent"
+    srv.box("Work")
+    srv.attrs["Work"] = "\\Noselect \\HasChildren"
+    srv.deliver("Work/Projects", mail(1))
+    c = await connect()
+    out = await sync_account(arch, acc, c)
+    assert set(out) == {"INBOX", "Sent", "Work/Projects"}
+    tree = {r[2]: (r[1], r[3]) for r in arch.folders(acc)}
+    assert tree["Sent"][1] == "sent" and tree["INBOX"][1] == "inbox"
+    work = arch.folder_child(acc, None, "Work")
+    assert tree["Projects"][0] == work
+    await c.close()
+
+
+@scenario
+async def test_interrupted_sync_recovers(srv, arch, acc, connect):
+    for n in range(1, 5):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    fid = None
+    for info in await c.list_folders():
+        from espedy.core.sync.engine import _ensure_folder
+        fid = _ensure_folder(arch, acc, info)
+    calls = {"n": 0}
+    real = c.uid_fetch
+
+    async def flaky(*a, **kw):
+        if "BODY.PEEK[]" in a[1]:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise ConnectionError("link dropped")
+        return await real(*a, **kw)
+    c.uid_fetch = flaky
+    with pytest.raises(ConnectionError):
+        await sync_folder(arch, fid, c, "INBOX", batch=2)
+    assert len(arch.local_messages(fid)) == 2          # first batch kept
+    assert arch.folder_sync_state(fid)[0] is None       # state not advanced
+    await c.close()
+
+    c = await connect()
+    res = await sync_folder(arch, fid, c, "INBOX", batch=2)
+    assert res.added == 2
+    assert subjects(arch, fid) == ["msg %d" % n for n in range(1, 5)]
+    await c.close()
+
+
+@scenario
+async def test_empty_mailbox_and_all_deleted(srv, arch, acc, connect):
+    c = await connect()
+    res = (await sync_account(arch, acc, c))["INBOX"]
+    assert res.added == 0
+    srv.deliver("INBOX", mail(1))
+    await sync_account(arch, acc, c)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    assert len(arch.list_messages(fid)) == 1
+    box = srv.boxes["INBOX"]
+    gone = box.msgs.pop()
+    box.modseq += 1
+    box.expunged.append((gone.uid, box.modseq))
+    res = (await sync_account(arch, acc, c))["INBOX"]
+    assert res.removed == 1 and arch.list_messages(fid) == []
+    await c.close()

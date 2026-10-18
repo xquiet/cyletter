@@ -23,10 +23,14 @@ CREATE TABLE folder (
     parent_id     INTEGER REFERENCES folder(id) ON DELETE CASCADE,
     name          TEXT NOT NULL,
     special_use   TEXT,
+    remote_name   TEXT,
     uidvalidity   INTEGER,
     highestmodseq INTEGER,
     UNIQUE (account_id, parent_id, name)
 );
+
+CREATE UNIQUE INDEX folder_remote ON folder(account_id, remote_name)
+    WHERE remote_name IS NOT NULL;
 
 CREATE TABLE label (
     id     INTEGER PRIMARY KEY,

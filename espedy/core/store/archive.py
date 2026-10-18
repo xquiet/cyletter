@@ -3,6 +3,7 @@
 
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from sqlcipher3 import dbapi2 as sqlcipher
@@ -36,6 +37,7 @@ class Archive:
         self._conn = conn
         self._key = key
         self._salt = salt
+        self._depth = 0
         self.has_fts = self._probe_fts()
 
     # -- lifecycle ---------------------------------------------------------
@@ -121,6 +123,23 @@ class Archive:
         """Raw key, for opt-in storage in the OS keyring (unlock at login)."""
         return self._key
 
+    @contextmanager
+    def transaction(self):
+        """Group writes atomically; nesting joins the outer transaction."""
+        if self._depth:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+            return
+        self._depth = 1
+        try:
+            with self._conn:
+                yield
+        finally:
+            self._depth = 0
+
     # -- metadata ----------------------------------------------------------
 
     def meta(self, key, default=None):
@@ -136,18 +155,44 @@ class Archive:
     # -- structure ---------------------------------------------------------
 
     def add_account(self, name, kind="local", settings="{}"):
-        cur = self._conn.execute(
-            "INSERT INTO account(name, kind, settings) VALUES (?, ?, ?)",
-            (name, kind, settings))
-        self._conn.commit()
+        with self.transaction():
+            cur = self._conn.execute(
+                "INSERT INTO account(name, kind, settings) VALUES (?, ?, ?)",
+                (name, kind, settings))
         return cur.lastrowid
 
-    def add_folder(self, account_id, name, parent_id=None, special_use=None):
-        cur = self._conn.execute(
-            "INSERT INTO folder(account_id, parent_id, name, special_use) "
-            "VALUES (?, ?, ?, ?)", (account_id, parent_id, name, special_use))
-        self._conn.commit()
+    def add_folder(self, account_id, name, parent_id=None, special_use=None,
+                   remote_name=None):
+        with self.transaction():
+            cur = self._conn.execute(
+                "INSERT INTO folder(account_id, parent_id, name, special_use, "
+                "remote_name) VALUES (?, ?, ?, ?, ?)",
+                (account_id, parent_id, name, special_use, remote_name))
         return cur.lastrowid
+
+    def folder_by_remote(self, account_id, remote_name):
+        row = self._conn.execute(
+            "SELECT id FROM folder WHERE account_id = ? AND remote_name = ?",
+            (account_id, remote_name)).fetchone()
+        return row[0] if row else None
+
+    def folder_child(self, account_id, parent_id, name):
+        row = self._conn.execute(
+            "SELECT id FROM folder WHERE account_id = ? AND name = ? AND "
+            "parent_id IS ?", (account_id, name, parent_id)).fetchone()
+        return row[0] if row else None
+
+    def folder_sync_state(self, folder_id):
+        """Return (uidvalidity, highestmodseq); either may be None."""
+        return tuple(self._conn.execute(
+            "SELECT uidvalidity, highestmodseq FROM folder WHERE id = ?",
+            (folder_id,)).fetchone())
+
+    def set_folder_sync_state(self, folder_id, uidvalidity, highestmodseq):
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE folder SET uidvalidity = ?, highestmodseq = ? "
+                "WHERE id = ?", (uidvalidity, highestmodseq, folder_id))
 
     def folders(self, account_id):
         return self._conn.execute(
@@ -156,18 +201,19 @@ class Archive:
 
     # -- messages ----------------------------------------------------------
 
-    def add_message(self, folder_id, raw: bytes, *, uid=None, flags=""):
+    def add_message(self, folder_id, raw: bytes, *, uid=None, flags="",
+                    modseq=None):
         info = parse_info(raw)
-        with self._conn:
+        with self.transaction():
             cur = self._conn.execute(
-                "INSERT INTO message(folder_id, uid, rfc822_hash, size, date, "
-                "subject, sender, recipients, msgid, in_reply_to, flags, "
+                "INSERT INTO message(folder_id, uid, modseq, rfc822_hash, size, "
+                "date, subject, sender, recipients, msgid, in_reply_to, flags, "
                 "preview, has_attach, raw) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (folder_id, uid, info.rfc822_hash, info.size, info.date,
-                 info.subject, info.sender, info.recipients, info.msgid,
-                 info.in_reply_to, flags, info.preview, int(info.has_attach),
-                 raw))
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (folder_id, uid, modseq, info.rfc822_hash, info.size,
+                 info.date, info.subject, info.sender, info.recipients,
+                 info.msgid, info.in_reply_to, flags, info.preview,
+                 int(info.has_attach), raw))
             mid = cur.lastrowid
             if self.has_fts:
                 self._conn.execute(
@@ -191,11 +237,44 @@ class Archive:
         return bytes(row[0])
 
     def delete_message(self, message_id):
-        with self._conn:
+        with self.transaction():
             self._conn.execute("DELETE FROM message WHERE id = ?", (message_id,))
             if self.has_fts:
                 self._conn.execute(
                     "DELETE FROM message_fts WHERE rowid = ?", (message_id,))
+
+    # -- IMAP mirror support -------------------------------------------------
+
+    def local_messages(self, folder_id):
+        """Return ``{uid: (flags, modseq)}`` for server-mirrored messages."""
+        return {uid: (flags, modseq) for uid, flags, modseq in
+                self._conn.execute(
+                    "SELECT uid, flags, modseq FROM message "
+                    "WHERE folder_id = ? AND uid IS NOT NULL", (folder_id,))}
+
+    def update_message_flags(self, folder_id, uid, flags, modseq):
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE message SET flags = ?, modseq = ? "
+                "WHERE folder_id = ? AND uid = ?", (flags, modseq, folder_id, uid))
+
+    def delete_by_uids(self, folder_id, uids):
+        with self.transaction():
+            for uid in uids:
+                row = self._conn.execute(
+                    "SELECT id FROM message WHERE folder_id = ? AND uid = ?",
+                    (folder_id, uid)).fetchone()
+                if row:
+                    self.delete_message(row[0])
+
+    def clear_folder(self, folder_id):
+        with self.transaction():
+            if self.has_fts:
+                self._conn.execute(
+                    "DELETE FROM message_fts WHERE rowid IN "
+                    "(SELECT id FROM message WHERE folder_id = ?)", (folder_id,))
+            self._conn.execute(
+                "DELETE FROM message WHERE folder_id = ?", (folder_id,))
 
     # -- search ------------------------------------------------------------
 
@@ -219,7 +298,7 @@ class Archive:
         """Rebuild the derived search index from stored raw messages."""
         if not self.has_fts:
             return
-        with self._conn:
+        with self.transaction():
             self._conn.execute("DELETE FROM message_fts")
             for mid, raw in self._conn.execute(
                     "SELECT id, raw FROM message").fetchall():

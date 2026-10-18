@@ -95,17 +95,19 @@ def compress(uids):
 
 class FakeImapServer:
     def __init__(self, *, tls=None, starttls_ctx=None, users=None,
-                 literal_plus=False):
+                 literal_plus=False, hide=()):
         self.tls_ctx = tls               # implicit TLS context (server side)
         self.starttls_ctx = starttls_ctx  # offer STARTTLS with this context
         self.users = users or {"ada": "secret"}
         self.literal_plus = literal_plus
+        self.hide = {h.upper() for h in hide}
         self.boxes: dict[str, Box] = {"INBOX": Box("INBOX")}
         self.idlers: list[asyncio.Queue] = []
         self.server = None
         self.port = None
         self.log: list[str] = []         # command lines received
         self.writers: list = []
+        self.attrs: dict[str, str] = {}
 
     async def start(self):
         self.server = await asyncio.start_server(
@@ -163,7 +165,7 @@ class _Session:
             c += ["STARTTLS", "LOGINDISABLED"]
         else:
             c += ["AUTH=PLAIN"]
-        return " ".join(c)
+        return " ".join(x for x in c if x not in self.srv.hide)
 
     async def read_command(self):
         line = (await self.r.readline())
@@ -252,13 +254,14 @@ class _Session:
             self.send("%s NO authenticate first" % tag)
         elif cmd == "ENABLE":
             for c in args.upper().split():
-                if c in ("CONDSTORE", "QRESYNC"):
+                if c in ("CONDSTORE", "QRESYNC") and c not in self.srv.hide:
                     self.enabled.add(c)
             self.send("* ENABLED " + " ".join(sorted(self.enabled)))
             ok()
         elif cmd == "LIST":
             for name in self.srv.boxes:
-                self.send('* LIST (\\HasNoChildren) "/" "%s"' % name)
+                attrs = self.srv.attrs.get(name, "\\HasNoChildren")
+                self.send('* LIST (%s) "/" "%s"' % (attrs, name))
             ok("LIST completed")
         elif cmd in ("SELECT", "EXAMINE"):
             await self.select(tag, cmd, args, lits)
@@ -298,7 +301,8 @@ class _Session:
         if len(toks) > 1 and isinstance(toks[1], tuple):
             opts = toks[1][1].split(None, 1)
             if opts[0].upper() == "CONDSTORE":
-                self.enabled.add("CONDSTORE")
+                if "CONDSTORE" not in self.srv.hide:
+                    self.enabled.add("CONDSTORE")
             elif opts[0].upper() == "QRESYNC":
                 nums = re.findall(r"\d+", opts[1])
                 resync = (int(nums[0]), int(nums[1]))
