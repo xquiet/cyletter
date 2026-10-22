@@ -1,6 +1,16 @@
 # Logging plan
 
-Status: plan, not implemented. Today espedy has no logging at all: the CLI
+Status: work items 1 and 2 (§8) are implemented in `app/logsetup.py` and
+covered by `tests/test_logging.py`; the rest is still a plan. Notes from the
+implementation: `cli.main` sets logging up before anything else and `run_gui`
+is only reached through it, so it does not repeat the call; a `Paths` built
+without `log_dir` logs to `logs/` next to its `config.toml`; secrets shorter
+than 4 characters are not redacted (they would blank out ordinary words); the
+crash log is skipped when faulthandler is already on (`python -X
+faulthandler`, pytest); the GUI event guard is `viewmodel.EventGuard` and
+gives up after 5 failures in a row.
+
+Before this work espedy had no logging at all: the CLI
 prints through `App.out`, the GUI keeps the last sync's `App.out` lines in
 memory (File > Sync report), and errors end up only in the status line or on
 stderr. A crash in a worker thread or an unexpected exception in the GUI event

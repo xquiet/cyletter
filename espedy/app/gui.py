@@ -5,7 +5,7 @@ Needs a python-manatools that provides createHtmlView (YHtmlView). The window
 is a thin shell over MailViewModel; all decisions live there.
 """
 
-import asyncio
+import logging
 import os
 import threading
 import time
@@ -20,7 +20,10 @@ from espedy.core.urls import describe_link
 from .cli import App, CliError
 from .config import (MAX_SEND_DELAY, ConfigError, Preferences, load_accounts,
                      load_preferences, save_preferences)
-from .viewmodel import MailViewModel, SyncRunner
+from .logsetup import run_async
+from .viewmodel import EventGuard, MailViewModel, SyncRunner
+
+_log = logging.getLogger(__name__)
 
 
 def _import_aui():
@@ -323,7 +326,7 @@ class MainWindow:
                     continue
             _caps, exc = self._run_blocking(
                 "Testing the connection to %s..." % cfg.host,
-                lambda cancel, log: asyncio.run(self._quiet_app(log).check_account(
+                lambda cancel, log: run_async(self._quiet_app(log).check_account(
                     cfg, form.password, tokens)))
             if exc is not None:
                 error = "connection test failed: %s" % exc
@@ -451,6 +454,7 @@ class MainWindow:
             try:
                 out["result"] = fn(cancel, log)
             except BaseException as exc:      # shown to the user, never lost
+                _log.exception("%s failed", message)
                 out["error"] = exc
         t = threading.Thread(target=work, daemon=True)
         t.start()
@@ -481,14 +485,14 @@ class MainWindow:
         log = []
         quiet = self._quiet_app(log)
         try:
-            asyncio.run(quiet.sync())
+            run_async(quiet.sync())
         finally:
             self.sync_log = log
 
     def _default_older(self, folder_id):
         log = []
         try:
-            n = asyncio.run(self._quiet_app(log).fetch_older(folder_id))
+            n = run_async(self._quiet_app(log).fetch_older(folder_id))
         finally:
             self.sync_log = log
         return "%d older message(s) downloaded" % n
@@ -873,8 +877,9 @@ class MainWindow:
         self.dlg.open()
         if not load_accounts(self.app.paths.config_file):
             self.act_add_account()
+        guard = EventGuard(lambda: self.set_status("internal error, see the log"))
         while True:
-            if not self.handle(self.dlg.waitForEvent(500)):
+            if not guard(self.handle, self.dlg.waitForEvent(500)):
                 break
         self.dlg.destroy()
         self.temp.cleanup()

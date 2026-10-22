@@ -4,7 +4,9 @@
 import argparse
 import asyncio
 import getpass
+import logging
 import os
+import platform
 import ssl
 import sys
 import time
@@ -13,6 +15,7 @@ from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 
+import espedy
 from espedy.core.oauth import OAuthError
 from espedy.core.imap import ImapClient, ImapCommandError, ImapError, utf7
 from espedy.core.textsafe import strip_controls
@@ -24,7 +27,10 @@ from espedy.core.sync import WINDOW, ActionError, actions, fetch_older, sync_acc
 
 from .config import (AccountConfig, ConfigError, Paths, check_delay, load_accounts,
                      load_preferences, save_accounts, save_preferences)
+from .logsetup import log_file, run_async, setup_logging
 from .secrets import KeyringStore, SecretError
+
+log = logging.getLogger(__name__)
 
 
 class CliError(Exception):
@@ -615,9 +621,12 @@ def _account_from_args(args, prompt):
 def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
          out=print, opener=None):
     args = build_parser().parse_args(argv)
+    paths = paths or Paths.default()
+    setup_logging(paths)
+    log.info("espedy %s, Python %s, %s, command %s", espedy.__version__,
+             platform.python_version(), platform.platform(), args.cmd)
     try:
-        app = App(paths or Paths.default(), secrets or KeyringStore(), prompt, out,
-                  opener)
+        app = App(paths, secrets or KeyringStore(), prompt, out, opener)
         if args.cmd == "init":
             app.init(args.remember)
         elif args.cmd == "account":
@@ -629,11 +638,11 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             else:
                 app.account_list()
         elif args.cmd == "sync":
-            asyncio.run(app.sync(args.accounts))
+            run_async(app.sync(args.accounts))
         elif args.cmd == "older":
             if args.count < 1:
                 raise CliError("--count must be at least 1")
-            asyncio.run(app.fetch_older(args.folder,
+            run_async(app.fetch_older(args.folder,
                                         None if args.all else args.count))
         elif args.cmd == "gui":
             from .gui import run_gui
@@ -668,8 +677,15 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             app.settings(args.delay_send, args.send_delay)
     except (CliError, OAuthError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
+        log.error("%s: %s", type(exc).__name__, exc)
         print("espedy: %s" % strip_controls(exc), file=sys.stderr)
         return 1
+    except Exception:
+        log.exception("internal error")
+        where = log_file()
+        print("espedy: internal error, see %s" % (
+            strip_controls(where) if where else "the messages above"), file=sys.stderr)
+        return 2
     return 0
 
 

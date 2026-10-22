@@ -2,6 +2,7 @@
 """Toolkit-free state behind the main window: tree, list and reading pane."""
 
 import html as _html
+import logging
 import threading
 import time
 from email.utils import parseaddr
@@ -15,6 +16,8 @@ from espedy.core.sync import actions
 from espedy.core.textsafe import safe_label, strip_controls
 
 LIST_LIMIT = 2000
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -284,6 +287,7 @@ class SyncRunner:
                 note = fn()
                 self.status = note if isinstance(note, str) else "sync finished"
             except Exception as exc:    # shown in the status line
+                log.exception("%s failed", status.rstrip("."))
                 self.error = exc
                 self.status = "sync failed: %s" % exc
             finally:
@@ -292,3 +296,31 @@ class SyncRunner:
         self._thread = threading.Thread(target=work, daemon=True)
         self._thread.start()
         return True
+
+
+class EventGuard:
+    """Keep the event loop alive when handling one event raises: log it, tell
+    the user, carry on. Gives up (returns False, so the window quits) after
+    *limit* failures in a row."""
+
+    def __init__(self, on_error, limit=5):
+        self.on_error = on_error
+        self.limit = limit
+        self.failures = 0
+
+    def __call__(self, handle, ev):
+        try:
+            result = handle(ev)
+        except Exception:
+            self.failures += 1
+            log.exception("error while handling an event")
+            try:
+                self.on_error()
+            except Exception:
+                log.exception("error while reporting an error")
+            if self.failures >= self.limit:
+                log.critical("%d failures in a row; closing the window", self.failures)
+                return False
+            return True
+        self.failures = 0
+        return result

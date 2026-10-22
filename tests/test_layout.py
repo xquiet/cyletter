@@ -30,3 +30,25 @@ def test_version():
     import espedy
 
     assert espedy.__version__
+
+
+# Only espedy.app configures logging; core just asks for its logger.
+LOG_CONFIG = {"basicConfig", "addHandler", "removeHandler", "setLevel",
+              "dictConfig", "fileConfig", "disable", "captureWarnings"}
+
+
+def _logging_config_calls(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in LOG_CONFIG:
+            yield "%d:%s" % (node.lineno, node.attr)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
+            if any(n.startswith("logging.") for n in names):
+                yield "%d:import" % node.lineno
+
+
+def test_core_never_configures_logging():
+    offenders = {str(p.relative_to(CORE)): list(_logging_config_calls(p))
+                 for p in CORE.rglob("*.py")}
+    assert {k: v for k, v in offenders.items() if v} == {}

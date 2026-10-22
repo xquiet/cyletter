@@ -111,16 +111,23 @@ def check_delay(seconds):
 class Paths:
     config_file: Path
     archive: Path
+    log_dir: Path = None        # default: logs/ next to config_file
+
+    def __post_init__(self):
+        if self.log_dir is None:
+            self.log_dir = Path(self.config_file).parent / "logs"
 
     @classmethod
     def default(cls):
         home = os.environ.get("ESPEDY_HOME")
         if home:
             root = Path(home)
-            return cls(root / "config.toml", root / "profile.espedy")
+            return cls(root / "config.toml", root / "profile.espedy", root / "logs")
         cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        return cls(cfg / "espedy" / "config.toml", data / "espedy" / "profile.espedy")
+        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+        return cls(cfg / "espedy" / "config.toml", data / "espedy" / "profile.espedy",
+                   state / "espedy")
 
 
 def _toml_value(v):
