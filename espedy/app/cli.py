@@ -7,6 +7,7 @@ import getpass
 import os
 import ssl
 import sys
+import time
 import webbrowser
 from datetime import datetime, timezone
 from email import policy
@@ -18,10 +19,11 @@ from espedy.core.textsafe import strip_controls
 from espedy.core.store import Archive, ArchiveError, WrongPassphrase
 from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
                               make_reply, render_message)
-from espedy.core.smtp import SmtpError, SmtpSender, send_outbox
+from espedy.core.smtp import SmtpError, SmtpSender, describe_wait, send_outbox
 from espedy.core.sync import ActionError, actions, sync_account
 
-from .config import AccountConfig, ConfigError, Paths, load_accounts, save_accounts
+from .config import (AccountConfig, ConfigError, Paths, check_delay, load_accounts,
+                     load_preferences, save_accounts, save_preferences)
 from .secrets import KeyringStore, SecretError
 
 
@@ -234,6 +236,10 @@ class App:
             self.out("  outbox #%d warning: %s" % (oid, reason))
         if res.deferred:
             self.out("  sending deferred: %s" % res.deferred)
+        if res.held:
+            first = min(t for _oid, t in res.held)
+            self.out("  %d message(s) held; next can go out in %s" % (
+                len(res.held), describe_wait(first - time.time())))
 
     def _ssl_context(self, acc):
         cafile = os.environ.get("ESPEDY_CAFILE")
@@ -311,14 +317,24 @@ class App:
             raise CliError("several accounts can send; choose with --account")
         return accounts[0]
 
-    def queue_draft(self, arch, acc, draft):
+    def queue_draft(self, arch, acc, draft, delay=None):
+        """*delay*: seconds to hold the message; None = the preference."""
+        if delay is None:
+            delay = load_preferences(self.paths.config_file).default_delay
+        check_delay(delay)
         raw, env_from, rcpts = build_message(draft)
         acc_id = arch.find_account(acc.name)
-        oid = arch.queue_outgoing(acc_id, env_from, rcpts, raw, draft.subject)
-        self.out("queued as outbox #%d; 'espedy sync' sends it" % oid)
+        oid = arch.queue_outgoing(acc_id, env_from, rcpts, raw, draft.subject,
+                                  send_after=time.time() + delay)
+        if delay:
+            self.out("queued as outbox #%d, held for %s; 'espedy sync' after "
+                     "that sends it ('espedy outbox delete %d' cancels)"
+                     % (oid, describe_wait(delay), oid))
+        else:
+            self.out("queued as outbox #%d; 'espedy sync' sends it" % oid)
         return oid
 
-    def compose(self, account, to, cc, bcc, subject, body, attach):
+    def compose(self, account, to, cc, bcc, subject, body, attach, delay=None):
         acc = self._account_for_send(account)
         files = []
         for path in attach or []:
@@ -328,10 +344,10 @@ class App:
                       bcc=bcc or [], subject=subject or "", body=body,
                       attachments=files)
         with self.open_archive() as arch:
-            self.queue_draft(arch, acc, draft)
+            self.queue_draft(arch, acc, draft, delay)
 
     def reply(self, message_id, body, reply_all=False, forward_to=None,
-              account=None):
+              account=None, delay=None):
         with self.open_archive() as arch:
             if arch.message_row(message_id) is None:
                 raise CliError("no such message: %d" % message_id)
@@ -345,23 +361,45 @@ class App:
                                    my_addresses=[acc.email])
             if body:
                 draft.body = body + draft.body
-            self.queue_draft(arch, acc, draft)
+            self.queue_draft(arch, acc, draft, delay)
 
     def outbox(self, action=None, outbox_id=None):
         with self.open_archive() as arch:
-            if action in ("retry", "delete"):
-                ids = {i["id"] for i in arch.outbox_items()}
-                if outbox_id not in ids:
+            if action in ("retry", "delete", "send-now"):
+                states = {i["id"]: i["state"] for i in arch.outbox_items()}
+                if outbox_id not in states:
                     raise CliError("no such outbox entry: %s" % outbox_id)
                 if action == "delete":
                     arch.outbox_delete(outbox_id)
+                elif action == "send-now":
+                    if states[outbox_id] != "queued":
+                        raise CliError("outbox #%d is %s, not waiting to be sent"
+                                       % (outbox_id, states[outbox_id]))
+                    arch.outbox_update(outbox_id, send_after=time.time())
                 else:
-                    arch.outbox_update(outbox_id, state="queued", error="")
+                    arch.outbox_update(outbox_id, state="queued", error="",
+                                       send_after=time.time())
+            now = time.time()
             for i in arch.outbox_items():
-                self.out("#%d  %-6s  %s  to %s%s" % (
-                    i["id"], i["state"], i["subject"] or "(no subject)",
-                    ", ".join(i["rcpts"]),
+                held = i["state"] == "queued" and i["send_after"] > now
+                self.out("#%d  %-6s  %s  to %s%s%s" % (
+                    i["id"], "held" if held else i["state"],
+                    i["subject"] or "(no subject)", ", ".join(i["rcpts"]),
+                    "   [can go out in %s]" % describe_wait(i["send_after"] - now)
+                    if held else "",
                     "   [%s]" % i["last_error"] if i["last_error"] else ""))
+
+    def settings(self, delay_send=None, send_delay=None):
+        """Show the preferences; change those given."""
+        prefs = load_preferences(self.paths.config_file)
+        if delay_send is not None or send_delay is not None:
+            if delay_send is not None:
+                prefs.delay_send = delay_send
+            if send_delay is not None:
+                prefs.send_delay = send_delay
+            save_preferences(self.paths.config_file, prefs)
+        self.out("delay_send = %s" % ("true" if prefs.delay_send else "false"))
+        self.out("send_delay = %d" % prefs.send_delay)
 
     def attachments(self, message_id, save=None, out_dir=None):
         from espedy.core.mime import is_risky, safe_name, save_to
@@ -449,19 +487,30 @@ def build_parser():
     co.add_argument("--subject", default="")
     co.add_argument("-m", "--message", help="body text; default reads stdin")
     co.add_argument("--attach", action="append", metavar="FILE")
+    delay_help = ("hold the message SECONDS before it may be sent (0 = send at "
+                  "the next sync); default from 'espedy settings'")
+    co.add_argument("--delay", type=int, metavar="SECONDS", help=delay_help)
     rp = sub.add_parser("reply", help="queue a reply to a stored message")
     rp.add_argument("id", type=int)
     rp.add_argument("--all", action="store_true", help="reply to all")
     rp.add_argument("--account")
     rp.add_argument("-m", "--message", help="text placed above the quote")
+    rp.add_argument("--delay", type=int, metavar="SECONDS", help=delay_help)
     fw = sub.add_parser("forward", help="queue a forward of a stored message")
     fw.add_argument("id", type=int)
     fw.add_argument("--to", action="append", required=True)
     fw.add_argument("--account")
     fw.add_argument("-m", "--message")
-    ob = sub.add_parser("outbox", help="list/retry/delete queued outgoing mail")
-    ob.add_argument("action", nargs="?", choices=("retry", "delete"))
+    fw.add_argument("--delay", type=int, metavar="SECONDS", help=delay_help)
+    ob = sub.add_parser("outbox",
+                        help="list/retry/delete/send-now queued outgoing mail")
+    ob.add_argument("action", nargs="?", choices=("retry", "delete", "send-now"))
     ob.add_argument("id", nargs="?", type=int)
+    st = sub.add_parser("settings", help="show or change preferences")
+    st.add_argument("--delay-send", action=argparse.BooleanOptionalAction,
+                    help="hold every new message before sending it")
+    st.add_argument("--send-delay", type=int, metavar="SECONDS",
+                    help="how long a held message waits (default 60)")
     at = sub.add_parser("attachments", help="list or save a message's attachments")
     at.add_argument("id", type=int)
     at.add_argument("--save", type=int, metavar="N", help="save attachment number N")
@@ -549,17 +598,19 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
         elif args.cmd == "compose":
             body = args.message if args.message is not None else sys.stdin.read()
             app.compose(args.account, args.to, args.cc, args.bcc, args.subject,
-                        body, args.attach)
+                        body, args.attach, args.delay)
         elif args.cmd == "reply":
             app.reply(args.id, args.message, reply_all=args.all,
-                      account=args.account)
+                      account=args.account, delay=args.delay)
         elif args.cmd == "forward":
             app.reply(args.id, args.message, forward_to=args.to,
-                      account=args.account)
+                      account=args.account, delay=args.delay)
         elif args.cmd == "attachments":
             app.attachments(args.id, args.save, args.dir)
         elif args.cmd == "outbox":
             app.outbox(args.action, args.id)
+        elif args.cmd == "settings":
+            app.settings(args.delay_send, args.send_delay)
     except (CliError, OAuthError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
         print("espedy: %s" % strip_controls(exc), file=sys.stderr)

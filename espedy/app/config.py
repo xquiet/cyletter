@@ -7,6 +7,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 SECURITY_MODES = ("tls", "starttls", "none")
+MAX_SEND_DELAY = 7 * 24 * 3600       # a held message waits at most a week
 
 
 class ConfigError(Exception):
@@ -83,6 +84,30 @@ class AccountConfig:
 
 
 @dataclass
+class Preferences:
+    """Profile-wide settings, the [preferences] table of config.toml."""
+    delay_send: bool = False         # hold every new message before sending it
+    send_delay: int = 60             # seconds a held message waits
+
+    @property
+    def default_delay(self):
+        return self.send_delay if self.delay_send else 0
+
+    def validate(self):
+        if not isinstance(self.delay_send, bool):
+            raise ConfigError("delay_send must be true or false")
+        check_delay(self.send_delay)
+
+
+def check_delay(seconds):
+    """Validate a send delay in seconds; returns it."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int) \
+            or not 0 <= seconds <= MAX_SEND_DELAY:
+        raise ConfigError("send delay must be 0 to %d seconds" % MAX_SEND_DELAY)
+    return seconds
+
+
+@dataclass
 class Paths:
     config_file: Path
     archive: Path
@@ -108,8 +133,13 @@ def _toml_value(v):
     return '"%s"' % escaped
 
 
-def dumps(accounts) -> str:
+def dumps(accounts, prefs=None) -> str:
     out = []
+    if prefs is not None and prefs != Preferences():
+        out.append("[preferences]")
+        out += ["%s = %s" % (f.name, _toml_value(getattr(prefs, f.name)))
+                for f in fields(Preferences)]
+        out.append("")
     for a in accounts:
         out.append("[[account]]")
         out += ["%s = %s" % (f.name, _toml_value(getattr(a, f.name)))
@@ -118,14 +148,30 @@ def dumps(accounts) -> str:
     return "\n".join(out)
 
 
-def load_accounts(path) -> list[AccountConfig]:
+def _load(path):
     path = Path(path)
     if not path.exists():
-        return []
+        return {}
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        return tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError("%s: %s" % (path, exc)) from exc
+
+
+def load_preferences(path) -> Preferences:
+    raw = _load(path).get("preferences", {})
+    if not isinstance(raw, dict):
+        raise ConfigError("preferences must be a table")
+    extra = set(raw) - {f.name for f in fields(Preferences)}
+    if extra:
+        raise ConfigError("unknown preferences: %s" % ", ".join(sorted(extra)))
+    prefs = Preferences(**raw)
+    prefs.validate()
+    return prefs
+
+
+def load_accounts(path) -> list[AccountConfig]:
+    data = _load(path)
     known = {f.name for f in fields(AccountConfig)}
     out = []
     for raw in data.get("account", []):
@@ -139,9 +185,18 @@ def load_accounts(path) -> list[AccountConfig]:
 
 
 def save_accounts(path, accounts):
+    _write(path, accounts, load_preferences(path))
+
+
+def save_preferences(path, prefs):
+    prefs.validate()
+    _write(path, load_accounts(path), prefs)
+
+
+def _write(path, accounts, prefs):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(dumps(accounts), encoding="utf-8")
+    tmp.write_text(dumps(accounts, prefs), encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)

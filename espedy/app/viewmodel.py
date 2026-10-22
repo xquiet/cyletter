@@ -3,12 +3,14 @@
 
 import html as _html
 import threading
+import time
 from email.utils import parseaddr
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from espedy.core.mime import (Draft, RenderedMessage, build_message, make_forward,
                               make_reply, render_message)
+from espedy.core.smtp import describe_wait
 from espedy.core.sync import actions
 from espedy.core.textsafe import safe_label, strip_controls
 
@@ -31,6 +33,15 @@ class MessageRow:
     sender: str
     subject: str
     flagged: bool = False
+
+
+@dataclass
+class OutboxRow:
+    outbox_id: int
+    state: str                       # held, queued (due) or failed
+    when: str                        # "in 45 s", "next sync", or the error
+    to: str
+    subject: str
 
 
 def _fmt_date(ts):
@@ -114,25 +125,73 @@ class MailViewModel:
         return make_reply(original, sender, reply_all=(kind == "replyall"),
                           my_addresses=[account_cfg.email])
 
-    def queue_draft(self, draft, account_name) -> int:
-        """Validate and put *draft* in the outbox; raises ComposeError."""
+    def queue_draft(self, draft, account_name, delay=0) -> int:
+        """Validate and put *draft* in the outbox, held *delay* seconds;
+        raises ComposeError."""
         raw, env_from, rcpts = build_message(draft)
         account_id = self.archive.find_account(account_name)
         if account_id is None:
             account_id = self.archive.add_account(account_name, "imap")
         return self.archive.queue_outgoing(account_id, env_from, rcpts, raw,
-                                           draft.subject)
+                                           draft.subject,
+                                           send_after=time.time() + delay)
 
-    def outbox_summary(self) -> str:
+    def outbox_summary(self, now=None) -> str:
+        now = time.time() if now is None else now
         items = self.archive.outbox_items()
         failed = sum(1 for i in items if i["state"] == "failed")
-        queued = sum(1 for i in items if i["state"] == "queued")
+        queued = [i for i in items if i["state"] == "queued"]
+        held = [i for i in queued if i["send_after"] > now]
         parts = []
-        if queued:
-            parts.append("%d to send" % queued)
+        if len(queued) > len(held):
+            parts.append("%d to send" % (len(queued) - len(held)))
+        if held:
+            parts.append("%d held, next in %s" % (len(held), describe_wait(
+                min(i["send_after"] for i in held) - now)))
         if failed:
-            parts.append("%d FAILED (espedy outbox)" % failed)
+            parts.append("%d FAILED (Compose > Outbox)" % failed)
         return ", ".join(parts)
+
+    def outbox_rows(self, now=None) -> list[OutboxRow]:
+        now = time.time() if now is None else now
+        rows = []
+        for i in self.archive.outbox_items():
+            if i["state"] == "sent":
+                continue                # out already; only the Sent copy is pending
+            if i["state"] == "failed":
+                state, when = "failed", i["last_error"]
+            elif i["send_after"] > now:
+                state, when = "held", "in " + describe_wait(i["send_after"] - now)
+            else:
+                state, when = "queued", "next sync"
+            rows.append(OutboxRow(i["id"], state, safe_label(when, 200),
+                                  safe_label(", ".join(i["rcpts"]), 200),
+                                  safe_label(i["subject"] or "(no subject)", 200)))
+        return rows
+
+    def outbox_send_now(self, outbox_id):
+        """Release a held message (or retry a failed one) at the next sync."""
+        item = self._outbox_item(outbox_id)
+        if item["state"] == "failed":
+            self.archive.outbox_update(outbox_id, state="queued", error="",
+                                       send_after=time.time())
+        elif item["state"] == "queued":
+            self.archive.outbox_update(outbox_id, send_after=time.time())
+
+    def outbox_cancel(self, outbox_id):
+        """Drop a message that has not gone out yet."""
+        if self._outbox_item(outbox_id)["state"] != "sent":
+            self.archive.outbox_delete(outbox_id)
+
+    def _outbox_item(self, outbox_id):
+        for item in self.archive.outbox_items():
+            if item["id"] == outbox_id:
+                return item
+        raise KeyError(outbox_id)
+
+    def next_send_due(self, after=0):
+        """Time the next held message falls due after *after*, or None."""
+        return self.archive.outbox_next_due(after)
 
     def pending_changes(self) -> int:
         return len(self.archive.pending_ops())

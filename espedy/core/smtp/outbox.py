@@ -4,8 +4,11 @@
 A message is never sent twice: once SMTP accepted it the row moves to state
 'sent' (or disappears) before anything else can fail. 'failed' rows wait for
 the user (retry or delete). Temporary errors stop the run and keep the queue.
+Rows held for later (send_after in the future) are left alone until they fall
+due, so the user can still cancel them.
 """
 
+import time
 from dataclasses import dataclass, field
 
 from espedy.core.imap import ImapError
@@ -19,11 +22,27 @@ class OutboxResult:
     failed: list = field(default_factory=list)     # (outbox_id, reason)
     deferred: str | None = None                    # temporary error that stopped us
     warnings: list = field(default_factory=list)
+    held: list = field(default_factory=list)       # (outbox_id, send_after) not due yet
 
 
-async def send_outbox(archive, account_id, sender) -> OutboxResult:
+def describe_wait(seconds) -> str:
+    """'45 s', '3 min', '2 h 5 min': how long until a held message goes out."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "%d s" % seconds
+    minutes = (seconds + 59) // 60
+    if minutes < 60:
+        return "%d min" % minutes
+    return "%d h %d min" % divmod(minutes, 60)
+
+
+async def send_outbox(archive, account_id, sender, now=None) -> OutboxResult:
     result = OutboxResult()
+    now = time.time() if now is None else now
     for item in archive.outbox_items(account_id, state="queued"):
+        if item["send_after"] > now:
+            result.held.append((item["id"], item["send_after"]))
+            continue
         raw = archive.outbox_raw(item["id"])
         try:
             refused = await sender.send(item["mail_from"], item["rcpts"], raw)

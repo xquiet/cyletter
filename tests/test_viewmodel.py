@@ -92,3 +92,30 @@ def test_headers_are_escaped_inside_the_view(vm):
     doc = vm.headers_html(r)
     assert "<b>" not in doc and "<img" not in doc and "\x1b" not in doc
     assert "&lt;b&gt;Boss" in doc and "&lt;img src=x" in doc
+
+
+def test_outbox_hold_release_and_cancel(vm, monkeypatch):
+    from espedy.app import viewmodel
+    from espedy.core.mime import Draft
+    monkeypatch.setattr(viewmodel.time, "time", lambda: 1000.0)
+    draft = Draft(from_addr="me@x.org", to=["bob@x.org"], subject="<b>held</b>",
+                  body="x")
+    held = vm.queue_draft(draft, "home", delay=90)
+    soon = vm.queue_draft(Draft(from_addr="me@x.org", to=["cy@x.org"], body="y"),
+                          "home")
+    assert vm.next_send_due(0) == 1000 and vm.next_send_due(1000) == 1090
+    rows = {r.outbox_id: r for r in vm.outbox_rows()}
+    assert (rows[held].state, rows[held].when) == ("held", "in 2 min")
+    assert rows[held].subject == "‹b›held‹/b›"                 # no markup in cells
+    assert (rows[soon].state, rows[soon].when) == ("queued", "next sync")
+    assert vm.outbox_summary() == "1 to send, 1 held, next in 2 min"
+    vm.outbox_send_now(held)
+    assert vm.outbox_rows()[0].state == "queued" and vm.next_send_due(1000) is None
+    vm.archive.outbox_update(soon, state="failed", error="550 no")
+    assert vm.outbox_summary() == "1 to send, 1 FAILED (Compose > Outbox)"
+    vm.outbox_send_now(soon)                                    # retry
+    assert all(r.state == "queued" for r in vm.outbox_rows())
+    vm.outbox_cancel(held)
+    assert [r.outbox_id for r in vm.outbox_rows()] == [soon]
+    with pytest.raises(KeyError):
+        vm.outbox_cancel(held)

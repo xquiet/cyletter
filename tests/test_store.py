@@ -97,3 +97,45 @@ def test_compression_is_lossless_and_only_when_it_helps(tmp_path):
         assert [a.raw_message(i) for i in ids] == [big, noise, tiny]
         a.reindex()                                  # must read compressed rows
         assert a.raw_message(ids[0]) == big
+
+
+def test_outbox_send_after_and_next_due(arch):
+    acc = arch.add_account("home", "imap")
+    now_id = arch.queue_outgoing(acc, "a@x.org", ["b@x.org"], b"x", "now")
+    later = arch.queue_outgoing(acc, "a@x.org", ["b@x.org"], b"y", "later",
+                                send_after=4_000_000_000)
+    items = {i["id"]: i for i in arch.outbox_items()}
+    assert items[now_id]["send_after"] == items[now_id]["created"]
+    assert items[later]["send_after"] == 4_000_000_000
+    assert arch.outbox_next_due(0) == items[now_id]["send_after"]
+    assert arch.outbox_next_due(items[now_id]["send_after"]) == 4_000_000_000
+    arch.outbox_update(later, state="failed")
+    assert arch.outbox_next_due(items[now_id]["send_after"]) is None
+    arch.outbox_update(later, state="queued", send_after=5)
+    assert arch.outbox_items(state="queued")[-1]["send_after"] == 5
+
+
+def test_version_1_archive_is_upgraded_and_newer_refused(tmp_path):
+    from espedy.core.store import ArchiveError, schema
+    path = tmp_path / "old.espedy"
+    a = Archive.create(path, "pw")
+    acc = a.add_account("home", "imap")
+    # turn it into what espedy 1 wrote: no send_after column
+    a._conn.execute("ALTER TABLE outbox DROP COLUMN send_after")
+    a._conn.execute("INSERT INTO outbox(account_id, mail_from, rcpts, raw, state, "
+                    "created) VALUES (?, 'a@x.org', '[\"b@x.org\"]', x'00', "
+                    "'queued', 7)", (acc,))
+    a._conn.execute("UPDATE meta SET value = '1' WHERE key = 'format_version'")
+    a._conn.execute("PRAGMA user_version = 1")
+    a._conn.commit()
+    a.close()
+    with Archive.open(path, "pw") as b:
+        (item,) = b.outbox_items()
+        assert item["send_after"] == 0                  # old mail: due at once
+        assert b.meta("format_version") == str(schema.SCHEMA_VERSION)
+        assert b._conn.execute("PRAGMA user_version").fetchone()[0] == \
+            schema.SCHEMA_VERSION
+        b._conn.execute("PRAGMA user_version = %d" % (schema.SCHEMA_VERSION + 1))
+        b._conn.commit()
+    with pytest.raises(ArchiveError, match="newer"):
+        Archive.open(path, "pw")

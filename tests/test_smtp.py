@@ -230,3 +230,32 @@ def test_hostile_smtp_server_fails_cleanly(script_name):
             await sender.send("a@x.org", ["b@x.org"], b"Subject: x\r\n\r\nbody\r\n")
         server.close()
     run(main())
+
+
+def test_held_messages_wait_until_due(tmp_path):
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        srv = await FakeSmtpServer(tls=s_ctx).start()
+        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        acc = arch.add_account("home", "imap")
+        raw, frm, rcpts = msg("held")
+        held = arch.queue_outgoing(acc, frm, rcpts, raw, "held", send_after=1000)
+        raw2, frm2, rcpts2 = msg("now")
+        arch.queue_outgoing(acc, frm2, rcpts2, raw2, "now", send_after=500)
+        sender = SmtpSender("127.0.0.1", srv.port, security="tls", username="ada",
+                            password="secret", ssl_context=c_ctx)
+        res = await send_outbox(arch, acc, sender, now=999)
+        assert res.sent == 1 and res.held == [(held, 1000)]
+        assert [i["subject"] for i in arch.outbox_items(acc)] == ["held"]
+        assert arch.outbox_items(acc)[0]["attempts"] == 0     # never tried
+        res = await send_outbox(arch, acc, sender, now=1000)
+        assert res.sent == 1 and res.held == [] and len(srv.messages) == 2
+        arch.close()
+        await srv.stop()
+    run(main())
+
+
+def test_describe_wait():
+    from espedy.core.smtp import describe_wait
+    assert [describe_wait(s) for s in (-5, 0, 59, 60, 61, 3600, 3661)] == \
+        ["0 s", "0 s", "59 s", "1 min", "2 min", "1 h 0 min", "1 h 2 min"]

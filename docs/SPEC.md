@@ -47,6 +47,15 @@ auth disabled). Keep provider quirks in `core/providers/`, never in `imap/`.
 ### 3.3 Mail handling
 - Multiple accounts, per-account tree. Optional unified inbox later.
 - Offline read, queued actions (flag, move, delete, send) synced on reconnect.
+- Delayed sending: a sent message can be held for a while (default 60 s) so
+  it can still be cancelled. Profile preference `[preferences]` in
+  `config.toml`: `delay_send` (hold every new message, off by default) and
+  `send_delay` (seconds, 0 to 7 days); each message can override it in the
+  compose window or with `--delay`. Held mail stays in the outbox
+  (Compose > Outbox, `espedy outbox`), where it can be released at once or
+  dropped. The GUI starts a sync when the hold ends; without the GUI the next
+  `espedy sync` after that sends it. Once SMTP is transmitting a message it
+  can no longer be cancelled.
 - Compose: plain text first-class, HTML optional. Reply/forward, attachments,
   drafts synced to server Drafts, identities, signatures.
 - Threading toggle, sort by any column, quick filter, full-text search

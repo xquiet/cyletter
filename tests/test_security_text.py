@@ -101,6 +101,7 @@ def test_no_sql_built_from_variables():
     import ast
     from pathlib import Path
     allowed = {"create", "open", "change_passphrase",        # PRAGMA key: hex only
+               "_upgrade",                                   # PRAGMA user_version: int
                "outbox_items", "pending_ops"}                # fixed fragments joined
     src = Path(__file__).resolve().parent.parent / "espedy/core/store/archive.py"
     tree = ast.parse(src.read_text())

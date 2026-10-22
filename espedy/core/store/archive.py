@@ -125,8 +125,30 @@ class Archive:
                 conn.close()
                 continue
             conn.execute("PRAGMA foreign_keys = ON")
+            try:
+                cls._upgrade(conn)
+            except Exception:
+                conn.close()
+                raise
             return cls(path, conn, key, salt)
         raise WrongPassphrase(str(path))
+
+    @staticmethod
+    def _upgrade(conn):
+        """Bring an older archive to SCHEMA_VERSION; refuse a newer one."""
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > schema.SCHEMA_VERSION:
+            raise ArchiveError("archive format %d is newer than this espedy (%d)"
+                               % (version, schema.SCHEMA_VERSION))
+        if version == schema.SCHEMA_VERSION:
+            return
+        with conn:
+            while version < schema.SCHEMA_VERSION:
+                conn.execute(schema.MIGRATIONS[version])
+                version += 1
+            conn.execute("UPDATE meta SET value = ? WHERE key = 'format_version'",
+                         (str(version),))
+            conn.execute("PRAGMA user_version = %d" % version)
 
     def close(self):
         if self._conn is not None:
@@ -369,19 +391,22 @@ class Archive:
 
     # -- outgoing mail -------------------------------------------------------
 
-    def queue_outgoing(self, account_id, mail_from, rcpts, raw: bytes, subject=""):
+    def queue_outgoing(self, account_id, mail_from, rcpts, raw: bytes, subject="",
+                       send_after=None):
+        """*send_after*: epoch seconds the message is held until (default: now)."""
+        now = int(time.time())
         with self.transaction():
             cur = self._conn.execute(
                 "INSERT INTO outbox(account_id, mail_from, rcpts, subject, raw, "
-                "state, created) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                "state, created, send_after) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)",
                 (account_id, mail_from, json.dumps(list(rcpts)), subject, raw,
-                 int(time.time())))
+                 now, now if send_after is None else int(send_after)))
         return cur.lastrowid
 
     def outbox_items(self, account_id=None, state=None):
         """Return dicts (no raw bytes) ordered oldest first."""
         sql = ("SELECT id, account_id, mail_from, rcpts, subject, state, "
-               "attempts, last_error, created FROM outbox")
+               "attempts, last_error, created, send_after FROM outbox")
         where, args = [], []
         if account_id is not None:
             where.append("account_id = ?")
@@ -392,7 +417,7 @@ class Archive:
         if where:
             sql += " WHERE " + " AND ".join(where)
         keys = ("id", "account_id", "mail_from", "rcpts", "subject", "state",
-                "attempts", "last_error", "created")
+                "attempts", "last_error", "created", "send_after")
         out = []
         for row in self._conn.execute(sql + " ORDER BY id", args):
             d = dict(zip(keys, row))
@@ -407,8 +432,13 @@ class Archive:
             raise KeyError(outbox_id)
         return bytes(row[0])
 
-    def outbox_update(self, outbox_id, *, state=None, error=None, attempt=False):
+    def outbox_update(self, outbox_id, *, state=None, error=None, attempt=False,
+                      send_after=None):
         with self.transaction():
+            if send_after is not None:
+                self._conn.execute(
+                    "UPDATE outbox SET send_after = ? WHERE id = ?",
+                    (int(send_after), outbox_id))
             if state is not None:
                 self._conn.execute(
                     "UPDATE outbox SET state = ? WHERE id = ?", (state, outbox_id))
@@ -424,6 +454,12 @@ class Archive:
     def outbox_delete(self, outbox_id):
         with self.transaction():
             self._conn.execute("DELETE FROM outbox WHERE id = ?", (outbox_id,))
+
+    def outbox_next_due(self, after=0):
+        """Earliest send time of a queued message held past *after*, or None."""
+        return self._conn.execute(
+            "SELECT min(send_after) FROM outbox WHERE state = 'queued' "
+            "AND send_after > ?", (int(after),)).fetchone()[0]
 
     # -- IMAP mirror support -------------------------------------------------
 

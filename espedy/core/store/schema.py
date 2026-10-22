@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Archive schema, version 1."""
+"""Archive schema, version 2."""
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 APPLICATION_ID = 0x45535044  # "ESPD"
 
 TABLES = """
@@ -84,9 +84,15 @@ CREATE TABLE outbox (
     state      TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'failed')),
     attempts   INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
-    created    INTEGER NOT NULL
+    created    INTEGER NOT NULL,
+    send_after INTEGER NOT NULL DEFAULT 0     -- held until this time (send later)
 );
 """
+
+# Upgrade steps: MIGRATIONS[v] turns a version v archive into version v + 1.
+MIGRATIONS = {
+    1: "ALTER TABLE outbox ADD COLUMN send_after INTEGER NOT NULL DEFAULT 0;",
+}
 
 # Derived data: dropped and rebuilt by Archive.reindex(); optional because the
 # distribution's SQLCipher build may lack FTS5.

@@ -306,6 +306,82 @@ def test_wrong_password_is_never_printed(tmp_path, env, monkeypatch, capsys):
     assert "hunter2" not in (home / "config.toml").read_text()
 
 
+def test_settings_survive_account_changes_and_reject_bad_values(tmp_path):
+    from espedy.app.config import (Preferences, load_preferences, save_accounts,
+                                   save_preferences)
+    path = tmp_path / "c.toml"
+    assert load_preferences(path) == Preferences()           # no file: defaults
+    save_preferences(path, Preferences(delay_send=True, send_delay=90))
+    save_accounts(path, [AccountConfig("a", "h", "u")])
+    assert load_preferences(path) == Preferences(True, 90)
+    assert [a.name for a in load_accounts(path)] == ["a"]
+    for bad in ('delay_send = "yes"', "send_delay = -1", "send_delay = 99999999",
+                "send_delay = true", "send_delay = 1.5", "evil = 1"):
+        path.write_text("[preferences]\n%s\n" % bad)
+        with pytest.raises(ConfigError):
+            load_preferences(path)
+    path.write_text("preferences = 3\n")
+    with pytest.raises(ConfigError):
+        load_preferences(path)
+
+
+def test_delayed_sending(tmp_path, env, monkeypatch, capsys):
+    run, lines, home = env
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        assert run("init", secrets=secrets) == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), "--email", "ada@x.org",
+                   "--smtp-host", "127.0.0.1", "--smtp-port", str(server.smtp.port),
+                   "--smtp-security", "tls", secrets=secrets) == 0
+        lines.clear()
+        assert run("settings", secrets=secrets) == 0
+        assert lines == ["delay_send = false", "send_delay = 60"]
+        assert run("settings", "--delay-send", secrets=secrets) == 0
+        assert run("settings", "--send-delay", "-3", secrets=secrets) == 1
+        assert "send delay" in capsys.readouterr().err
+
+        # the preference holds every new message for 60 s
+        lines.clear()
+        assert run("compose", "--to", "bob@x.org", "-m", "held", secrets=secrets) == 0
+        assert "held for 1 min" in lines[0]
+        # one message opts out with --delay 0
+        assert run("compose", "--to", "cy@x.org", "--subject", "urgent", "-m", "now",
+                   "--delay", "0", secrets=secrets) == 0
+        assert run("compose", "--to", "x@x.org", "-m", "z", "--delay", "999999999",
+                   secrets=secrets) == 1
+        lines.clear()
+        assert run("outbox", secrets=secrets) == 0
+        assert lines[0].startswith("#1  held") and "can go out in " in lines[0]
+        assert lines[1].startswith("#2  queued")
+        lines.clear()
+        assert run("sync", secrets=secrets) == 0
+        assert any("sent 1 message" in l for l in lines)
+        assert any("1 message(s) held" in l for l in lines)
+        assert [m[1] for m in server.smtp.messages] == [["cy@x.org"]]
+
+        # release the held one now
+        assert run("outbox", "send-now", "1", secrets=secrets) == 0
+        assert run("sync", secrets=secrets) == 0
+        assert [m[1] for m in server.smtp.messages] == [["cy@x.org"], ["bob@x.org"]]
+
+        # a held message can be cancelled before it goes out
+        assert run("compose", "--to", "dee@x.org", "-m", "oops", "--delay", "600",
+                   secrets=secrets) == 0
+        lines.clear()
+        assert run("outbox", secrets=secrets) == 0
+        oid = lines[0].split()[0].lstrip("#")
+        assert run("outbox", "delete", oid, secrets=secrets) == 0
+        assert run("sync", secrets=secrets) == 0
+        assert len(server.smtp.messages) == 2
+        assert run("settings", "--no-delay-send", "--send-delay", "30",
+                   secrets=secrets) == 0
+        lines.clear()
+        assert run("settings", secrets=secrets) == 0
+        assert lines == ["delay_send = false", "send_delay = 30"]
+
+
 class FakeBackend:
     def __init__(self, broken=False):
         self.broken, self.d = broken, {}

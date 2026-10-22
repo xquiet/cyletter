@@ -146,6 +146,12 @@ Messages are stored zlib-compressed per message (`raw_codec`) when that saves at
 least 10%; the raw bytes returned by `raw_message` are always identical to what
 the server sent.
 
+Schema versions: `PRAGMA user_version` (mirrored in `meta.format_version`).
+`Archive.open` upgrades an older file in place, one step at a time from
+`schema.MIGRATIONS`, inside one transaction, and refuses a file newer than the
+running espedy. Version 2 (2026-10-19) adds `outbox.send_after`, the time a
+held ("send later") message may go out; version 1 rows get 0, due at once.
+
 **Finding:** Mageia's `sqlcipher`/`python3-sqlcipher3` is built **without
 FTS3/FTS4/FTS5** (`no such module: fts5`). The store detects this and falls
 back to LIKE over subject/sender/recipients/preview. Full-text body search

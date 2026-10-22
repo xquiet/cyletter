@@ -171,7 +171,7 @@ def main():
         seen.append((draft.subject, draft.to, account_name))
         draft.body = "answer" + draft.body
         win.vm.queue_draft(draft, account_name)
-        return True
+        return 0
     win._compose_dialog = fake_dialog
     win.act_compose("reply")
     check("reply draft prepared", seen == [("Re: Second", ["Ada <ada@x.org>"], "home")], seen)
@@ -181,6 +181,60 @@ def main():
     win.current_message = None
     win.act_compose("reply")
     check("reply needs a selected message", len(seen) == 1)
+
+    # delayed sending: a held message schedules a sync for when it falls due
+    arch.outbox_delete(item["id"])
+    win.show_message(mid2)
+
+    def held_dialog(draft, account_name):
+        win.vm.queue_draft(draft, account_name, 120)
+        return 120
+    win._compose_dialog = held_dialog
+    win.act_compose("reply")
+    (item,) = arch.outbox_items()
+    check("held message scheduled", win.next_send_at == item["send_after"]
+          and item["send_after"] >= time.time() + 100, (win.next_send_at, item))
+    check("held message asks for no sync yet", win.sync_requested is False)
+    check("status says it is held", "held for 2 min" in win.status.text(),
+          win.status.text())
+    started = []
+    win.auto_sync, win._sync_fn = True, lambda: started.append(1)
+    tick = type("E", (), {"eventType": lambda s: win.yui.YEventType.TimeoutEvent})()
+    win.handle(tick)
+    check("no sync before it is due", started == [] and not win.sync_requested)
+    win.vm.outbox_send_now(item["id"])
+    win.schedule_send()
+    win.handle(tick)
+    win.runner._thread.join(5)
+    check("due message starts a sync", started == [1] and win.next_send_at is None)
+    win.handle(tick)                    # poll_sync: the message was "attempted"
+    check("no repeat sync for an attempted message", win.next_send_at is None
+          and not win.runner.running)
+    win.auto_sync = False
+    from espedy.app.config import Preferences, load_accounts, save_preferences
+    save_preferences(app.paths.config_file, Preferences(delay_send=True))
+    check("preferences read by the window", win.preferences().default_delay == 60)
+    check("accounts kept with preferences",
+          [a.name for a in load_accounts(app.paths.config_file)] == ["home"])
+
+    # the dialogs build on this backend (closed straight away)
+    real_popup = win.factory.createPopupDialog
+    built = []
+
+    def closing_popup(*a, **k):
+        dlg = real_popup(*a, **k)
+        cancel = type("E", (), {"eventType": lambda s: win.yui.YEventType.CancelEvent})()
+        dlg.waitForEvent = lambda *_a: cancel
+        built.append(dlg)
+        return dlg
+    win.factory.createPopupDialog = closing_popup
+    from espedy.core.mime import Draft
+    check("compose dialog builds", MainWindow._compose_dialog(
+        win, Draft(from_addr="me@x.org"), "home") is None and len(built) == 1)
+    win.preferences_dialog()
+    win.outbox_dialog()
+    check("preferences and outbox dialogs build", len(built) == 3)
+    win.factory.createPopupDialog = real_popup
 
     print()
     sys.stdout.flush()

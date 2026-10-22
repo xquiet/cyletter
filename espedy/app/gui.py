@@ -8,14 +8,17 @@ is a thin shell over MailViewModel; all decisions live there.
 import asyncio
 import os
 import threading
+import time
 import webbrowser
 
 from espedy.core.mime import ComposeError, TempFiles, is_risky, safe_name, save_to
+from espedy.core.smtp import describe_wait
 from espedy.core.textsafe import safe_label
 from espedy.core.urls import describe_link
 
 from .cli import App, CliError
-from .config import load_accounts
+from .config import (MAX_SEND_DELAY, ConfigError, Preferences, load_accounts,
+                     load_preferences, save_preferences)
 from .viewmodel import MailViewModel, SyncRunner
 
 
@@ -37,6 +40,8 @@ class MainWindow:
         self._sync_fn = sync_fn or self._default_sync
         self.auto_sync = auto_sync
         self.sync_requested = False
+        self.sync_started = 0.0         # held mail due after this still needs a sync
+        self.next_send_at = None        # when the next held message falls due
         self.sync_log = []
         self.temp = TempFiles()
         self.ui = YUI_ui()
@@ -48,6 +53,7 @@ class MainWindow:
         self.current_message = None
         self.current_rendered = None
         self._build()
+        self.schedule_send()
 
     # -- construction ------------------------------------------------------
 
@@ -62,6 +68,8 @@ class MainWindow:
         self.mi_sync = bar.addItem(file_menu, "&Sync now", icon_name="mail-send-receive")
         self.mi_report = bar.addItem(file_menu, "Sync &report", icon_name="view-list-text")
         self.mi_addacc = bar.addItem(file_menu, "&Add account...", icon_name="list-add")
+        self.mi_prefs = bar.addItem(file_menu, "&Preferences...",
+                                    icon_name="preferences-system")
         self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
         msg_menu = bar.addMenu("&Message")
         self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
@@ -73,6 +81,7 @@ class MainWindow:
         self.mi_reply = bar.addItem(new_menu, "&Reply", icon_name="mail-reply-sender")
         self.mi_replyall = bar.addItem(new_menu, "Reply to &all", icon_name="mail-reply-all")
         self.mi_forward = bar.addItem(new_menu, "&Forward", icon_name="mail-forward")
+        self.mi_outbox = bar.addItem(new_menu, "&Outbox...", icon_name="mail-queue")
 
         split = f.createPaned(root, yui.YUIDimension.YD_HORIZ)
         left = f.createVBox(split)
@@ -527,12 +536,27 @@ class MainWindow:
         except ComposeError as exc:     # hostile or odd headers in the original
             self.set_status("cannot prepare a reply: %s" % exc)
             return
-        if self._compose_dialog(draft, acc.name):
+        delay = self._compose_dialog(draft, acc.name)
+        if delay is None:
+            return
+        if delay:
+            self.set_status("held for %s before sending; Compose > Outbox cancels "
+                            "it" % describe_wait(delay))
+            self.schedule_send()
+        else:
             self.set_status("queued for sending; %s" % self.vm.outbox_summary())
             self.sync_requested = self.auto_sync
 
+    def preferences(self) -> Preferences:
+        try:
+            return load_preferences(self.app.paths.config_file)
+        except ConfigError as exc:
+            self.set_status("preferences ignored: %s" % exc)
+            return Preferences()
+
     def _compose_dialog(self, draft, account_name):
-        """Edit *draft* in a popup; queue it on Send. Returns True when queued."""
+        """Edit *draft* in a popup; queue it on Send. Returns the seconds the
+        message is held (0 = send at once), or None when nothing was queued."""
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
@@ -548,6 +572,13 @@ class MainWindow:
         body.setValue(draft.body)
         body.setStretchable(yui.YUIDimension.YD_VERT, True)
         attach_label = f.createLabel(box, "Attachments: none")
+        prefs = self.preferences()
+        delay_row = f.createHBox(box)
+        chk_delay = f.createCheckBox(delay_row, "&Hold before sending",
+                                     prefs.delay_send)
+        delay_secs = f.createIntField(delay_row, "Seconds", 0, MAX_SEND_DELAY,
+                                      prefs.send_delay)
+        f.createHStretch(delay_row)
         error = f.createLabel(box, "")
         row = f.createHBox(box)
         b_attach = f.createPushButton(row, "&Attach...")
@@ -558,7 +589,7 @@ class MainWindow:
         def split(text):
             return [p.strip() for p in text.split(",") if p.strip()]
 
-        queued = False
+        queued = None
         while True:
             ev = dlg.waitForEvent()
             if ev.eventType() == yui.YEventType.CancelEvent:
@@ -584,18 +615,127 @@ class MainWindow:
                 draft.to, draft.cc, draft.bcc = (
                     split(to.value()), split(cc.value()), split(bcc.value()))
                 draft.subject, draft.body = subject.value(), body.value()
+                delay = 0
+                if chk_delay.value() == yui.YCheckBoxState.YCheckBox_on:
+                    delay = max(0, min(int(delay_secs.value()), MAX_SEND_DELAY))
                 try:
-                    self.vm.queue_draft(draft, account_name)
+                    self.vm.queue_draft(draft, account_name, delay)
                 except ComposeError as exc:
                     error.setText("cannot send: %s" % exc)
                     continue
-                queued = True
+                queued = delay
                 break
         dlg.destroy()
         return queued
 
+    def preferences_dialog(self):
+        yui, f = self.yui, self.factory
+        prefs = self.preferences()
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, "Sending")
+        chk = f.createCheckBox(box, "&Hold every new message before sending it",
+                               prefs.delay_send)
+        secs = f.createIntField(box, "Hold for (seconds)", 0, MAX_SEND_DELAY,
+                                prefs.send_delay)
+        f.createLabel(box, "While a message is held, Compose > Outbox can cancel it.")
+        error = f.createLabel(box, "")
+        row = f.createHBox(box)
+        f.createHStretch(row)
+        b_ok = f.createPushButton(row, "&OK")
+        b_cancel = f.createPushButton(row, "&Cancel")
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() != yui.YEventType.WidgetEvent:
+                continue
+            if ev.widget() == b_cancel:
+                break
+            if ev.widget() == b_ok:
+                prefs.delay_send = chk.value() == yui.YCheckBoxState.YCheckBox_on
+                prefs.send_delay = int(secs.value())
+                try:
+                    save_preferences(self.app.paths.config_file, prefs)
+                except (ConfigError, OSError) as exc:
+                    error.setText(safe_label("cannot save: %s" % exc))
+                    continue
+                self.set_status("preferences saved")
+                break
+        dlg.destroy()
+
+    def outbox_dialog(self):
+        """List mail not sent yet; release it at once or cancel it."""
+        from manatools.aui.yui_common import YTableItem
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        header = yui.YTableHeader()
+        for col in ("State", "When", "To", "Subject"):
+            header.addColumn(col)
+        table = f.createTable(box, header, False)
+        table.setStretchable(yui.YUIDimension.YD_VERT, True)
+        table.setStretchable(yui.YUIDimension.YD_HORIZ, True)
+        row = f.createHBox(box)
+        b_now = f.createPushButton(row, "Send &now")
+        b_drop = f.createPushButton(row, "&Cancel sending")
+        f.createHStretch(row)
+        b_close = f.createPushButton(row, "C&lose")
+
+        def fill():
+            sel = table.selectedItem()
+            keep = sel.data() if sel is not None else None
+            table.deleteAllItems()
+            items = []
+            for r in self.vm.outbox_rows():
+                item = YTableItem("")
+                item.addCells(r.state, r.when, r.to, r.subject)
+                item.setData(r.outbox_id)
+                items.append(item)
+            table.addItems(items)
+            for item in items:
+                if item.data() == keep:
+                    table.selectItem(item)
+
+        fill()
+        while True:
+            ev = dlg.waitForEvent(1000)
+            et = ev.eventType()
+            if et == yui.YEventType.CancelEvent:
+                break
+            if et == yui.YEventType.TimeoutEvent:
+                fill()                  # the countdowns move
+                continue
+            if et != yui.YEventType.WidgetEvent:
+                continue
+            w = ev.widget()
+            if w == b_close:
+                break
+            sel = table.selectedItem()
+            oid = sel.data() if sel is not None else None
+            if w in (b_now, b_drop) and oid is None:
+                continue
+            try:
+                if w == b_now:
+                    self.vm.outbox_send_now(oid)
+                elif w == b_drop and self._popup(
+                        "Discard this message? It will not be sent.", "&Discard"):
+                    self.vm.outbox_cancel(oid)
+            except KeyError:
+                pass                    # sent meanwhile by a running sync
+            fill()
+        dlg.destroy()
+        self.schedule_send()
+        self.set_status("outbox: %s" % (self.vm.outbox_summary() or "empty"))
+
+    def schedule_send(self):
+        """Remember when the next held message falls due."""
+        self.next_send_at = self.vm.next_send_due(self.sync_started)
+
     def start_sync(self):
+        started = time.time()
         if self.runner.start(self._sync_fn):
+            self.sync_started = started
             self.set_status("syncing...")
 
     def poll_sync(self):
@@ -608,6 +748,7 @@ class MainWindow:
                 note += "; %d problem(s), see File > Sync report" % len(problems)
             outbox = self.vm.outbox_summary()
             self.set_status(note + ("; outbox: " + outbox if outbox else ""))
+            self.schedule_send()
             self.reload_tree()
             if self.current_folder is not None:
                 self.show_folder(self.current_folder)
@@ -622,6 +763,10 @@ class MainWindow:
             return False
         if et == yui.YEventType.TimeoutEvent:
             self.poll_sync()
+            if (self.auto_sync and self.next_send_at is not None
+                    and time.time() >= self.next_send_at and not self.runner.running):
+                self.next_send_at = None
+                self.sync_requested = True      # held mail fell due: send it
             if self.sync_requested and not self.runner.running:
                 self.sync_requested = False
                 self.start_sync()
@@ -633,6 +778,10 @@ class MainWindow:
                 self.start_sync()
             elif item is self.mi_addacc:
                 self.act_add_account()
+            elif item is self.mi_prefs:
+                self.preferences_dialog()
+            elif item is self.mi_outbox:
+                self.outbox_dialog()
             elif item is self.mi_report:
                 text = "\n".join(self.sync_log[-25:]) or "No sync has run yet."
                 self._popup(text, "&Close", cancel=None)
