@@ -26,7 +26,7 @@ async def push_ops(archive, account_id, client) -> PushResult:
     for op_id, _acc, kind, p in archive.pending_ops(account_id):
         try:
             if current != p["folder"]:
-                sel = await client.select(p["folder"])
+                sel = await client.select(p["folder"], encoded=True)
                 current, current_uv = p["folder"], sel.uidvalidity
             if p.get("uidvalidity") not in (None, current_uv):
                 result.dropped.append((kind, "stale: UIDVALIDITY changed"))
@@ -35,7 +35,7 @@ async def push_ops(archive, account_id, client) -> PushResult:
                 if kind == "flags":
                     await client.uid_store(uid, p["mode"], p["flags"])
                 elif kind == "move":
-                    await client.uid_move(uid, p["dest"])
+                    await client.uid_move(uid, p["dest"], encoded=True)
                 elif kind == "delete":
                     await client.uid_store(uid, "+FLAGS", ["\\Deleted"])
                     await client.uid_expunge(uid)

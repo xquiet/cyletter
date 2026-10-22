@@ -80,7 +80,7 @@ async def append_sent_copies(archive, account_id, client) -> int:
             continue
         try:
             await client.append(info["remote_name"], archive.outbox_raw(item["id"]),
-                                flags=["\\Seen"])
+                                flags=["\\Seen"], encoded=True)
             done += 1
         except ImapError:
             pass            # the mail is out; losing the filed copy beats a resend

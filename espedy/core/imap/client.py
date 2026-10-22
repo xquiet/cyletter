@@ -340,9 +340,14 @@ class ImapClient:
         return out
 
     @_guard
-    async def select(self, mailbox, *, readonly=False, qresync=None):
-        """SELECT/EXAMINE. *qresync* = (uidvalidity, highestmodseq) to resync."""
-        raw = utf7.encode(mailbox)
+    async def select(self, mailbox, *, readonly=False, qresync=None,
+                     encoded=False):
+        """SELECT/EXAMINE. *qresync* = (uidvalidity, highestmodseq) to resync.
+
+        Mailbox names are decoded text unless *encoded*: then *mailbox* is the
+        name as the server sent it (FolderInfo.raw_name) and goes out as is.
+        """
+        raw = _wire(mailbox, encoded)
         cmd = "EXAMINE" if readonly else "SELECT"
         extra = ""
         if "CONDSTORE" in self.capabilities and "CONDSTORE" not in self.enabled \
@@ -430,20 +435,21 @@ class ImapClient:
         return await self.command(
             "UID STORE", "%s %s%s.SILENT (%s)" % (uids, mods, mode, " ".join(flags)))
 
-    async def uid_copy(self, uids, mailbox):
-        return await self.command("UID COPY", uids, quote(utf7.encode(mailbox)))
+    async def uid_copy(self, uids, mailbox, *, encoded=False):
+        return await self.command("UID COPY", uids, quote(_wire(mailbox, encoded)))
 
-    async def uid_move(self, uids, mailbox):
+    async def uid_move(self, uids, mailbox, *, encoded=False):
         if "MOVE" in self.capabilities:
             return await self.command("UID MOVE", uids,
-                                      quote(utf7.encode(mailbox)))
-        await self.uid_copy(uids, mailbox)
+                                      quote(_wire(mailbox, encoded)))
+        await self.uid_copy(uids, mailbox, encoded=encoded)
         await self.uid_store(uids, "+FLAGS", ["\\Deleted"])
         return await self.uid_expunge(uids)
 
     @_guard
-    async def append(self, mailbox, raw: bytes, flags=(), internaldate=None):
-        args = [quote(utf7.encode(mailbox))]
+    async def append(self, mailbox, raw: bytes, flags=(), internaldate=None, *,
+                     encoded=False):
+        args = [quote(_wire(mailbox, encoded))]
         if flags:
             args.append("(%s)" % " ".join(flags))
         if internaldate:
@@ -504,3 +510,8 @@ class ImapClient:
 def _arg(s: str):
     q = quote(s)
     return q
+
+
+def _wire(mailbox: str, encoded: bool) -> str:
+    """Mailbox name for the wire: modified UTF-7, unless it already is."""
+    return mailbox if encoded else utf7.encode(mailbox)

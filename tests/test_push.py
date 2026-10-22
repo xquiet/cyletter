@@ -98,6 +98,27 @@ async def test_move_between_folders(srv, arch, acc, connect):
     await c.close()
 
 
+
+@scenario
+async def test_folder_names_go_back_as_the_server_listed_them(
+        srv, arch, acc, connect):
+    # modified UTF-7 on the wire; "R&D" is what sloppy servers send for "R&-D"
+    names = ("Entrata &- Uscita", "Posta inviata &AOg-", "R&D")
+    c = await seed(srv, arch, acc, connect, boxes=("INBOX",) + names, n=3)
+    for n, name in enumerate(names):
+        assert arch.folder_by_remote(acc, name) is not None
+        _, mid = mid_of(arch, acc, "INBOX", 0)
+        actions.move_message(arch, mid, arch.folder_by_remote(acc, name))
+        report = await sync_account(arch, acc, c)
+        assert report.push.done == 1 and not report.push.dropped, report.push
+        assert len(srv.boxes[name].msgs) == 1
+        _, mid = mid_of(arch, acc, name, 0)
+        actions.mark_flagged(arch, mid, True)
+        report = await sync_account(arch, acc, c)
+        assert report.push.done == 1 and not report.push.dropped, report.push
+        assert "\\Flagged" in server_flags(srv, name)
+    await c.close()
+
 @scenario
 async def test_stale_uidvalidity_op_is_dropped(srv, arch, acc, connect):
     c = await seed(srv, arch, acc, connect)

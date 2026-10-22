@@ -137,13 +137,14 @@ def test_outbox_success_failure_and_deferral(tmp_path):
     run(main())
 
 
-def test_sent_copy_appended_once_and_never_resent(tmp_path):
+@pytest.mark.parametrize("sent", ["Sent", "Posta inviata &AOg-"])
+def test_sent_copy_appended_once_and_never_resent(tmp_path, sent):
     async def main():
         s_ctx, c_ctx = make_tls_contexts(tmp_path)
         smtp = await FakeSmtpServer(tls=s_ctx).start()
         imap = await FakeImapServer().start()
-        imap.box("Sent")
-        imap.attrs["Sent"] = "\\HasNoChildren \\Sent"
+        imap.box(sent)
+        imap.attrs[sent] = "\\HasNoChildren \\Sent"
         arch = Archive.create(tmp_path / "a.espedy", "pw")
         acc = arch.add_account("home", "imap")
 
@@ -163,9 +164,9 @@ def test_sent_copy_appended_once_and_never_resent(tmp_path):
         assert res.sent == 1 and arch.outbox_items(acc)[0]["state"] == "sent"
         report = await sync_account(arch, acc, c)
         assert report.push.sent_copies == 1 and arch.outbox_items(acc) == []
-        assert len(imap.boxes["Sent"].msgs) == 1
-        assert imap.boxes["Sent"].msgs[0].raw == raw
-        assert "\\Seen" in imap.boxes["Sent"].msgs[0].flags
+        assert len(imap.boxes[sent].msgs) == 1
+        assert imap.boxes[sent].msgs[0].raw == raw
+        assert "\\Seen" in imap.boxes[sent].msgs[0].flags
         again = await send_outbox(arch, acc, sender)
         assert again.sent == 0 and len(smtp.messages) == 1     # no duplicate send
         await c.close()

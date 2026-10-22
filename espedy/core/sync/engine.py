@@ -101,14 +101,21 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
             continue
         fid = _ensure_folder(archive, account_id, info)
         results[info.name] = await sync_folder(
-            archive, fid, client, info.name, batch=batch, window=window)
+            archive, fid, client, info.name, batch=batch, window=window,
+            raw_name=info.raw_name)
     return results
 
 
 async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
-                      window=WINDOW):
-    """*window*: how many messages a folder filled from empty gets (None: all)."""
+                      window=WINDOW, raw_name=None):
+    """*window*: how many messages a folder filled from empty gets (None: all).
+    *raw_name*: the name as the server sent it, selected instead of *name*."""
     res = FolderResult(name)
+
+    async def select(**kw):
+        if raw_name is not None:
+            return await client.select(raw_name, encoded=True, **kw)
+        return await client.select(name, **kw)
     saved_uv, saved_ms = archive.folder_sync_state(folder_id)
     local = archive.local_messages(folder_id)
     floor = archive.folder_floor(folder_id)
@@ -120,10 +127,10 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         await client.enable(*wanted)
 
     if use_qresync and "QRESYNC" in client.enabled:
-        sel = await client.select(name, qresync=(saved_uv, saved_ms))
+        sel = await select(qresync=(saved_uv, saved_ms))
     else:
         use_qresync = False
-        sel = await client.select(name)
+        sel = await select()
 
     if saved_uv is not None and sel.uidvalidity != saved_uv:
         archive.clear_folder(folder_id)
@@ -131,7 +138,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         local, saved_ms, use_qresync, floor = {}, None, False, None
         res.reset = True
         if sel.changed or sel.vanished:     # resync data refers to old state
-            sel = await client.select(name)
+            sel = await select()
 
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
     new_uids: set[int] = set()
@@ -205,7 +212,8 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
                       batch=BATCH):
     """Download up to *count* (None: all) messages below the fetch floor.
 
-    Returns a FolderResult; ``skipped`` when the folder's UIDVALIDITY changed
+    The folder is selected by its stored server name; *name* labels the
+    result. Returns a FolderResult; ``skipped`` when the folder's UIDVALIDITY changed
     on the server, which only a full sync_folder can sort out.
     """
     res = FolderResult(name)
@@ -213,7 +221,8 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
     saved_uv, _ = archive.folder_sync_state(folder_id)
     if floor is None:
         return res
-    sel = await client.select(name)
+    sel = await client.select(archive.folder_info(folder_id)["remote_name"],
+                              encoded=True)
     if sel.uidvalidity != saved_uv:
         res.skipped = True
         return res
