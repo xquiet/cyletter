@@ -238,6 +238,7 @@ class MainWindow:
             return
         try:
             save_to(att, path)
+            _log.info("attachment saved to %s", path)
             self.set_status("saved %s" % path)
         except OSError as exc:
             self.set_status("cannot save: %s" % exc)
@@ -256,6 +257,7 @@ class MainWindow:
         except OSError as exc:
             self.set_status("cannot open: %s" % exc)
             return
+        _log.info("attachment opened from %s", path)
         if not self._open_file(path):
             self.set_status("no application could open %s" % att.name)
 
@@ -303,6 +305,8 @@ class MainWindow:
     def open_link(self, url):
         info = describe_link(url)
         if not info.openable:
+            scheme = str(url).split(":", 1)[0] if ":" in str(url) else "(none)"
+            _log.warning("link blocked, scheme %r", scheme[:20])
             self.set_status("blocked a link that cannot be opened safely")
             return
         text = "Open this link in your browser?\n\n%s\n" % info.shown
@@ -396,6 +400,7 @@ class MainWindow:
             if exc is not None:
                 error = "connection test failed: %s" % exc
                 continue
+            _log.info("connection test to %s passed", cfg.host)
             try:
                 self._quiet_app([]).account_add(
                     cfg, form.password or None,
@@ -595,6 +600,7 @@ class MainWindow:
         if mid is None:
             self.set_status("select a message first")
             return
+        _log.info("message %d: %s", mid, verb)
         try:
             if verb == "unread":
                 self.vm.set_read(mid, False)
@@ -610,6 +616,7 @@ class MainWindow:
                 self.clear_reader()
                 return self.after_change("message %s" % outcome)
         except Exception as exc:        # ActionError and friends: show, keep running
+            _log.warning("message %d: %s failed: %s", mid, verb, exc)
             self.set_status("action failed: %s" % exc)
             return
         self.after_change("updated")
@@ -661,6 +668,7 @@ class MainWindow:
         try:
             return load_preferences(self.app.paths.config_file)
         except ConfigError as exc:
+            _log.warning("preferences ignored: %s", exc)
             self.set_status("preferences ignored: %s" % exc)
             return Preferences()
 
@@ -853,6 +861,7 @@ class MainWindow:
     def start_sync(self):
         started = time.time()
         if self.runner.start(lambda: self._reported(self._sync_fn)):
+            _log.info("sync started")
             self.sync_started = started
             self.set_status("syncing...")
 
@@ -860,6 +869,8 @@ class MainWindow:
         if self.runner.done.is_set():
             self.runner.done.clear()
             problems = logsetup.problems(self.sync_log)
+            _log.info("sync finished%s, %d problem(s)",
+                      " with an error" if self.runner.error else "", len(problems))
             note = self.runner.status
             if problems:
                 note += "; %d problem(s), see File > Sync report" % len(problems)
@@ -963,6 +974,7 @@ class MainWindow:
 
     def run(self):
         self.dlg.open()
+        _log.info("main window opened")
         if wire_trace() and not self._popup(TRACE_WARNING, "&Continue", "&Quit"):
             self.dlg.destroy()
             self.temp.cleanup()
@@ -973,6 +985,7 @@ class MainWindow:
         while True:
             if not guard(self.handle, self.dlg.waitForEvent(500)):
                 break
+        _log.info("main window closed")
         self.dlg.destroy()
         self.temp.cleanup()
 
@@ -983,6 +996,7 @@ def run_gui(app: App):
     if not app.paths.archive.exists():
         raise CliError("no archive; run 'espedy init' first")
     _, YUI_ui, yui = _import_aui()
+    _log_startup()
     passphrase = os.environ.get("ESPEDY_PASSPHRASE") or app.secrets.get("archive")
     if passphrase is None:
         probe = MainWindowPrompt()
@@ -998,6 +1012,18 @@ def run_gui(app: App):
         MainWindow(app, passphrase, archive).run()
     finally:
         archive.close()
+
+
+def _log_startup():
+    import manatools
+    try:
+        import manatools.aui.yui_html  # noqa: F401
+        html = "yes"
+    except ImportError:
+        html = "no"
+    _log.info("GUI: MUI_BACKEND=%s, manatools %s, YHtmlView %s",
+              os.environ.get("MUI_BACKEND") or "(auto)",
+              os.path.dirname(manatools.__file__), html)
 
 
 class MainWindowPrompt:

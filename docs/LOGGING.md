@@ -1,38 +1,7 @@
-# Logging plan
+# Logging
 
-Status: work items 1 to 6 (§8) are implemented (`app/logsetup.py`, loggers
-in `core` and `app/secrets.py`, the trace in `core/wire.py`) and covered by
-`tests/test_logging.py` and `tests/test_security_log.py`; the rest is still a
-plan. Item 4 notes: `App` wraps its secret store in `RedactingStore`, so every
-value read or written (token sets included) is registered; the pattern
-verbs (`LOGIN`, `AUTHENTICATE`, `AUTH`) match in upper case only and `AUTH`
-skips EHLO mechanism lists, so ordinary log text is left alone; the trace
-also replaces mail addresses with `(address)`; the GUI asks Continue/Quit
-when it starts with the trace on. Item 5 notes: `-v` and `--log-level` go
-before the command (`espedy -v sync`); `espedy settings --log-level LEVEL`
-stores the preference; `log_level` in `config.toml` must be upper case,
-while the command line and `ESPEDY_LOG_LEVEL` accept any case; a bad
-`ESPEDY_LOG_LEVEL` is ignored with a warning in the log; with
-`ESPEDY_LOG_FILE` the crash log is `<file>.crash`, and an existing parent
-directory keeps its mode. Item 6 notes: File > Sync report shows the
-records a sync or older-mail run logged (captured at INFO whatever the file
-level: the loggers stay at INFO or below and each handler filters to the
-chosen level), and the status line counts WARNING and worse as problems;
-File > Open log folder; the log level is in Preferences and applies at once.
-`App.out` lines are deliberately *not* sent to the log: `show`, `list`, the
-sign-in URL and refused-recipient warnings carry bodies, subjects or
-addresses. Server errors that may echo an address (SMTP refusals, dropped
-changes, protocol errors) pass through `textsafe.mask_addresses`. The §4 rows for Config, Account wizard and GUI, and the
-Startup details beyond version/Python/platform/command, are app-side and not
-done yet. SMTP queue ids are not logged: smtplib's `sendmail` drops the final
-reply. A protocol error logs at most 200 characters of the last server line,
-escaped. Notes from items 1 and 2: `cli.main` sets logging up before anything else and `run_gui`
-is only reached through it, so it does not repeat the call; a `Paths` built
-without `log_dir` logs to `logs/` next to its `config.toml`; secrets shorter
-than 4 characters are not redacted (they would blank out ordinary words); the
-crash log is skipped when faulthandler is already on (`python -X
-faulthandler`, pytest); the GUI event guard is `viewmodel.EventGuard` and
-gives up after 5 failures in a row.
+Status: implemented (work items 1 to 7 of §8). §10 records where the code
+differs from this plan or decides something the plan left open.
 
 Before this work espedy had no logging at all: the CLI
 prints through `App.out`, the GUI keeps the last sync's `App.out` lines in
@@ -199,3 +168,46 @@ Items 1 and 2 are useful on their own and can ship first.
 - journald/syslog handler as an option on Linux?
 - One log per profile (planned) or per account?
 - Windows/FreeBSD paths when those ports arrive (`%LOCALAPPDATA%\espedy\logs`).
+
+## 10. Implementation notes
+
+Code: `app/logsetup.py` (setup, formatter, redaction, hooks, capture),
+`core/wire.py` (protocol trace), `app/secrets.py` (`RedactingStore`), loggers
+in `core` and `app`. Tests: `tests/test_logging.py`, `tests/test_security_log.py`.
+
+- Setup: `cli.main` configures logging before anything else; `run_gui` is only
+  reached through it and does not repeat the call. A `Paths` built without
+  `log_dir` logs to `logs/` next to its `config.toml`.
+- Levels: the loggers stay at INFO or below and each handler filters to the
+  chosen level, so File > Sync report can capture INFO records while the file
+  records only warnings. `-v` and `--log-level` go before the command
+  (`espedy -v sync`); `espedy settings --log-level LEVEL` and Preferences store
+  the level (the GUI applies it at once). `log_level` in `config.toml` must be
+  upper case; the command line and `ESPEDY_LOG_LEVEL` accept any case; a bad
+  `ESPEDY_LOG_LEVEL` is ignored with a warning in the log.
+- `ESPEDY_LOG_FILE`: the crash log becomes `<file>.crash`; a missing parent is
+  created 0700, an existing one keeps its mode.
+- Redaction: `App` wraps its secret store in `RedactingStore`, so every value
+  read or stored (both tokens of an OAuth token set) is registered; the
+  passphrase, the wizard's password and fresh sign-in tokens are registered
+  where they appear. Values shorter than 4 characters are not registered
+  (they would blank out ordinary words); redaction at the source covers them.
+  The verb patterns (`LOGIN`, `AUTHENTICATE`, `AUTH`) match in upper case
+  only, and `AUTH` skips EHLO mechanism lists, so ordinary log text is left
+  alone.
+- Addresses: the trace replaces every mail address with `(address)`; server
+  errors that may echo one (SMTP refusals, dropped changes, protocol errors)
+  pass through `textsafe.mask_addresses`. User names are logged (§4), and
+  are often addresses.
+- `App.out` lines are *not* sent to the log (§7 suggested it): `show`, `list`,
+  the sign-in URL and refused-recipient warnings carry bodies, subjects or
+  addresses. The Sync report shows the run's log records instead, and the
+  status line counts WARNING and worse as problems.
+- Exceptions: the crash log is skipped when faulthandler is already on
+  (`python -X faulthandler`, pytest). The GUI event guard is
+  `viewmodel.EventGuard`; it closes the window after 5 failures in a row.
+- Trace: the GUI asks Continue/Quit when it starts with the trace on.
+- Not logged: SMTP queue ids (smtplib's `sendmail` drops the final reply).
+  A protocol error keeps at most 200 characters of the last server line.
+- §9 open questions remain open; subjects and addresses are not logged at
+  any level so far.

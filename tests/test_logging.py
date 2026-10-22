@@ -612,3 +612,18 @@ def test_outbox_failure_hides_addresses(paths):
     text = read_log(paths)
     assert "outbox 7 failed: all recipients refused: {'(address)'" in text
     assert "bob@x.org" not in text
+
+
+def test_account_setup_and_gui_side_records(paths, monkeypatch):
+    from espedy.app import accountsetup
+    setup_logging(paths, level="DEBUG")
+    accountsetup.guess("someone@example.org")
+    accountsetup.guess("someone@gmail.com")
+    from espedy.app.config import AccountConfig, load_accounts, save_accounts
+    save_accounts(paths.config_file, [AccountConfig("a", "imap.example.org", "u")])
+    assert len(load_accounts(paths.config_file)) == 1
+    text = read_log(paths)
+    assert "server guess: usual host names, IMAP imap.example.org" in text
+    assert "server guess: google, IMAP imap.gmail.com" in text
+    assert "1 account(s)" in text
+    assert "someone@" not in text

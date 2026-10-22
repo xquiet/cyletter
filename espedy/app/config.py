@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Profile paths and account configuration (plain TOML, no secrets)."""
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SECURITY_MODES = ("tls", "starttls", "none")
 MAX_SEND_DELAY = 7 * 24 * 3600       # a held message waits at most a week
@@ -192,6 +195,7 @@ def load_accounts(path) -> list[AccountConfig]:
         acc = AccountConfig(**raw)
         acc.validate()
         out.append(acc)
+    log.debug("%s: %d account(s)", path, len(out))
     return out
 
 

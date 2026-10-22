@@ -100,6 +100,8 @@ class App:
         else:
             self.secrets.set("imap:" + cfg.name, password)
         save_accounts(self.paths.config_file, accounts + [cfg])
+        log.info("account added: %s sign-in, IMAP %s:%d, %s", cfg.auth, cfg.host,
+                 cfg.port, "can send" if cfg.can_send else "cannot send")
         self.out("added account %s" % cfg.name)
 
     # -- OAuth2 ------------------------------------------------------------

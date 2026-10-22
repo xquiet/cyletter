@@ -5,12 +5,15 @@ The GUI wizard fills an ``AccountForm``; everything that can be decided without
 a toolkit lives here so it is tested without a window.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 
 from espedy.core.oauth import get_provider
 
 from .config import AccountConfig, ConfigError
+
+log = logging.getLogger(__name__)
 
 SIGN_IN = ("password", "google", "microsoft")
 
@@ -62,6 +65,8 @@ def guess(address):
         form.smtp_security = p.smtp_security
     else:
         form.imap_host, form.smtp_host = "imap." + domain, "smtp." + domain
+    log.info("server guess: %s, IMAP %s, SMTP %s", method or "usual host names",
+             form.imap_host, form.smtp_host)
     return form
 
 

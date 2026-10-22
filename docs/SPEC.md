@@ -82,6 +82,8 @@ auth disabled). Keep provider quirks in `core/providers/`, never in `imap/`.
 - **Personalities** = identities.
 - Fully usable with keyboard only. Dense, low-chrome list view.
 - Small, fast startup target: window usable < 1 s on a 100k-message store.
+- Help menu: user manual in the HTML view, credits (python-manatools and the
+  other libraries), About.
 
 ### 3.5 Local archive (the "pst-inspired" part)
 See `docs/ARCHIVE.md`. Summary: one user-owned local store format that holds
@@ -101,6 +103,10 @@ exportable, crash-safe. Under discussion.
 - Accessibility: keyboard nav, screen-reader labels, scalable fonts.
 - i18n from day one (gettext or equivalent). English + Italian first.
 - Config: single plain file (TOML) + keyring. No database for settings.
+- Diagnostics: one rotating text log per profile (0600) recording activity,
+  connections, errors and every unhandled exception; never secrets, subjects,
+  addresses or message text. Optional redacted protocol trace. See
+  `docs/LOGGING.md`.
 
 ## 5. Stack
 
@@ -183,3 +189,4 @@ Rule: `core` never imports a GUI toolkit. All I/O async, UI thread never blocks.
 4. Own IMAP implementation vs wrapping a library?
 5. HTML mail rendering widget on Qt/GTK/curses: which engine, if any?
 6. Windows priority: first-class from M3, or later?
+7. User manual: shipped in the package (current) or fetched from a website?
