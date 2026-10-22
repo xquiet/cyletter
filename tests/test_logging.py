@@ -31,7 +31,9 @@ def cheap_kdf(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def reset_logging():
+def reset_logging(monkeypatch):
+    for var in (logsetup.LEVEL_ENV, logsetup.FILE_ENV, logsetup.TRACE_ENV):
+        monkeypatch.delenv(var, raising=False)
     yield
     root = logging.getLogger(logsetup.ROOT)
     for h in logsetup._handlers:
@@ -482,3 +484,68 @@ def test_keyring_backend_skipped_once(paths):
     assert text.count("skipped: RuntimeError: no bus") == 1
     assert "keyring backends:" in text
     assert "kr-secret-value" not in text and "imap:home" not in text
+
+
+# -- switches ------------------------------------------------------------------
+
+def test_level_priority(tmp_path, monkeypatch):
+    from espedy.app.config import Preferences, save_preferences
+    from espedy.app.logsetup import choose_level
+    cfg = tmp_path / "config.toml"
+    assert choose_level(None, cfg) == ("INFO", None)            # no file at all
+    save_preferences(cfg, Preferences(log_level="WARNING"))
+    assert choose_level(None, cfg) == ("WARNING", None)
+    monkeypatch.setenv(logsetup.LEVEL_ENV, "debug")
+    assert choose_level(None, cfg) == ("DEBUG", None)
+    assert choose_level("ERROR", cfg) == ("ERROR", None)
+    monkeypatch.setenv(logsetup.LEVEL_ENV, "chatty")
+    level, problem = choose_level(None, cfg)
+    assert level == "WARNING" and "ESPEDY_LOG_LEVEL=CHATTY ignored" in problem
+    cfg.write_text("[preferences]\nlog_level = \"LOUD\"\n")     # broken config: default
+    monkeypatch.delenv(logsetup.LEVEL_ENV)
+    assert choose_level(None, cfg) == ("INFO", None)
+
+
+def test_log_file_override(tmp_path, monkeypatch, paths):
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    target = shared / "debug.log"
+    monkeypatch.setenv(logsetup.FILE_ENV, str(target))
+    assert setup_logging(paths) == target
+    logging.getLogger("espedy.x").info("over here")
+    for h in logsetup._handlers:
+        h.flush()
+    assert "over here" in target.read_text()
+    assert oct(target.stat().st_mode & 0o777) == "0o600"
+    assert oct(shared.stat().st_mode & 0o777) == "0o755"      # not ours to chmod
+    assert not paths.log_dir.exists()
+    monkeypatch.setenv(logsetup.FILE_ENV, str(tmp_path / "new" / "x.log"))
+    setup_logging(paths)
+    assert oct((tmp_path / "new").stat().st_mode & 0o777) == "0o700"
+
+
+def test_cli_switches(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
+    paths = Paths(tmp_path / "config.toml", tmp_path / "a.espedy")
+
+    def run(*argv):
+        return cli.main(list(argv), paths=paths, secrets=MemoryStore(),
+                        out=lambda *a: None)
+    assert run("init") == 0
+    assert run("-v", "folders") == 0
+    assert "command folders" in capsys.readouterr().err        # -v mirrors to stderr
+    assert run("--log-level", "debug", "folders") == 0
+    assert logging.getLogger(logsetup.ROOT).level == logging.DEBUG
+    assert "command folders" not in capsys.readouterr().err
+    assert run("settings", "--log-level", "warning") == 0
+    assert "log_level = \"WARNING\"" in paths.config_file.read_text()
+    assert run("folders") == 0
+    assert logging.getLogger(logsetup.ROOT).level == logging.WARNING
+    monkeypatch.setenv(logsetup.LEVEL_ENV, "ERROR")
+    assert run("folders") == 0
+    assert logging.getLogger(logsetup.ROOT).level == logging.ERROR
+    assert run("--log-level", "INFO", "folders") == 0
+    assert logging.getLogger(logsetup.ROOT).level == logging.INFO
+    with pytest.raises(SystemExit):
+        run("--log-level", "LOUD", "folders")

@@ -349,7 +349,8 @@ def test_settings_survive_account_changes_and_reject_bad_values(tmp_path):
     assert load_preferences(path) == Preferences(True, 90)
     assert [a.name for a in load_accounts(path)] == ["a"]
     for bad in ('delay_send = "yes"', "send_delay = -1", "send_delay = 99999999",
-                "send_delay = true", "send_delay = 1.5", "evil = 1"):
+                "send_delay = true", "send_delay = 1.5", 'log_level = "debug"',
+                'log_level = "TRACE"', "log_level = 10", "evil = 1"):
         path.write_text("[preferences]\n%s\n" % bad)
         with pytest.raises(ConfigError):
             load_preferences(path)
@@ -370,7 +371,7 @@ def test_delayed_sending(tmp_path, env, monkeypatch, capsys):
                    "--smtp-security", "tls", secrets=secrets) == 0
         lines.clear()
         assert run("settings", secrets=secrets) == 0
-        assert lines == ["delay_send = false", "send_delay = 60"]
+        assert lines == ["delay_send = false", "send_delay = 60", "log_level = INFO"]
         assert run("settings", "--delay-send", secrets=secrets) == 0
         assert run("settings", "--send-delay", "-3", secrets=secrets) == 1
         assert "send delay" in capsys.readouterr().err
@@ -412,7 +413,7 @@ def test_delayed_sending(tmp_path, env, monkeypatch, capsys):
                    secrets=secrets) == 0
         lines.clear()
         assert run("settings", secrets=secrets) == 0
-        assert lines == ["delay_send = false", "send_delay = 30"]
+        assert lines == ["delay_send = false", "send_delay = 30", "log_level = INFO"]
 
 
 class FakeBackend:

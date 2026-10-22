@@ -24,7 +24,9 @@ def cheap_kdf(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def reset_logging():
+def reset_logging(monkeypatch):
+    for var in (logsetup.LEVEL_ENV, logsetup.FILE_ENV, logsetup.TRACE_ENV):
+        monkeypatch.delenv(var, raising=False)
     yield
     root = logging.getLogger(logsetup.ROOT)
     for h in logsetup._handlers:
@@ -120,7 +122,7 @@ def test_full_session_at_debug_with_trace_leaks_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "imap-pass-4242")
     monkeypatch.setenv("ESPEDY_OAUTH_CLIENT_SECRET", "client-secret-77")
     monkeypatch.delenv("ESPEDY_CAFILE", raising=False)
-    monkeypatch.setattr(cli, "setup_logging", lambda paths: setup_logging(
+    monkeypatch.setattr(cli, "setup_logging", lambda paths, *a, **k: setup_logging(
         paths, level="DEBUG", trace=True))
     secrets = MemoryStore()
     oauth = FakeOAuth(client_secret="client-secret-77")

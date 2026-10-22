@@ -8,6 +8,7 @@ from pathlib import Path
 
 SECURITY_MODES = ("tls", "starttls", "none")
 MAX_SEND_DELAY = 7 * 24 * 3600       # a held message waits at most a week
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 
 class ConfigError(Exception):
@@ -88,6 +89,7 @@ class Preferences:
     """Profile-wide settings, the [preferences] table of config.toml."""
     delay_send: bool = False         # hold every new message before sending it
     send_delay: int = 60             # seconds a held message waits
+    log_level: str = "INFO"          # level of the profile log (LOG_LEVELS)
 
     @property
     def default_delay(self):
@@ -97,6 +99,8 @@ class Preferences:
         if not isinstance(self.delay_send, bool):
             raise ConfigError("delay_send must be true or false")
         check_delay(self.send_delay)
+        if self.log_level not in LOG_LEVELS:
+            raise ConfigError("log_level must be one of %s" % ", ".join(LOG_LEVELS))
 
 
 def check_delay(seconds):

@@ -25,9 +25,10 @@ from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
 from espedy.core.smtp import SmtpError, SmtpSender, describe_wait, send_outbox
 from espedy.core.sync import WINDOW, ActionError, actions, fetch_older, sync_account
 
-from .config import (AccountConfig, ConfigError, Paths, check_delay, load_accounts,
-                     load_preferences, save_accounts, save_preferences)
-from .logsetup import log_file, register_secret, run_async, setup_logging
+from .config import (LOG_LEVELS, AccountConfig, ConfigError, Paths, check_delay,
+                     load_accounts, load_preferences, save_accounts, save_preferences)
+from .logsetup import (choose_level, log_file, register_secret, run_async,
+                       setup_logging)
 from .secrets import KeyringStore, RedactingStore, SecretError
 
 log = logging.getLogger(__name__)
@@ -450,17 +451,20 @@ class App:
                     if held else "",
                     "   [%s]" % i["last_error"] if i["last_error"] else ""))
 
-    def settings(self, delay_send=None, send_delay=None):
+    def settings(self, delay_send=None, send_delay=None, log_level=None):
         """Show the preferences; change those given."""
         prefs = load_preferences(self.paths.config_file)
-        if delay_send is not None or send_delay is not None:
+        if delay_send is not None or send_delay is not None or log_level is not None:
             if delay_send is not None:
                 prefs.delay_send = delay_send
             if send_delay is not None:
                 prefs.send_delay = send_delay
+            if log_level is not None:
+                prefs.log_level = log_level
             save_preferences(self.paths.config_file, prefs)
         self.out("delay_send = %s" % ("true" if prefs.delay_send else "false"))
         self.out("send_delay = %d" % prefs.send_delay)
+        self.out("log_level = %s" % prefs.log_level)
 
     def attachments(self, message_id, save=None, out_dir=None):
         from espedy.core.mime import is_risky, safe_name, save_to
@@ -492,6 +496,11 @@ class App:
 def build_parser():
     p = argparse.ArgumentParser(prog="espedy",
                                 description="espedy mail client (headless CLI)")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="also show the log on stderr")
+    p.add_argument("--log-level", type=str.upper, choices=LOG_LEVELS,
+                   help="log level for this run (default: ESPEDY_LOG_LEVEL, "
+                        "then [preferences] log_level, then INFO)")
     sub = p.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init", help="create the encrypted profile archive")
     i.add_argument("--remember", action="store_true",
@@ -578,6 +587,8 @@ def build_parser():
                     help="hold every new message before sending it")
     st.add_argument("--send-delay", type=int, metavar="SECONDS",
                     help="how long a held message waits (default 60)")
+    st.add_argument("--log-level", dest="pref_log_level", type=str.upper,
+                    choices=LOG_LEVELS, help="level of the profile log (default INFO)")
     at = sub.add_parser("attachments", help="list or save a message's attachments")
     at.add_argument("id", type=int)
     at.add_argument("--save", type=int, metavar="N", help="save attachment number N")
@@ -633,7 +644,10 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
          out=print, opener=None):
     args = build_parser().parse_args(argv)
     paths = paths or Paths.default()
-    setup_logging(paths)
+    level, problem = choose_level(args.log_level, paths.config_file)
+    setup_logging(paths, level, console=args.verbose)
+    if problem:
+        log.warning("%s", problem)
     log.info("espedy %s, Python %s, %s, command %s", espedy.__version__,
              platform.python_version(), platform.platform(), args.cmd)
     try:
@@ -685,7 +699,7 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
         elif args.cmd == "outbox":
             app.outbox(args.action, args.id)
         elif args.cmd == "settings":
-            app.settings(args.delay_send, args.send_delay)
+            app.settings(args.delay_send, args.send_delay, args.pref_log_level)
     except (CliError, OAuthError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
         log.error("%s: %s", type(exc).__name__, exc)

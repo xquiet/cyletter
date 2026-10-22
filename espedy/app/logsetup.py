@@ -19,9 +19,13 @@ from pathlib import Path
 
 from espedy.core.textsafe import strip_controls
 
+from .config import LOG_LEVELS, ConfigError, load_preferences
+
 ROOT = "espedy"
 WIRE = ROOT + ".wire"   # protocol trace, see espedy.core.wire
 TRACE_ENV = "ESPEDY_IMAP_TRACE"
+LEVEL_ENV = "ESPEDY_LOG_LEVEL"
+FILE_ENV = "ESPEDY_LOG_FILE"
 LOG_NAME = "espedy.log"
 CRASH_NAME = "crash.log"
 MAX_BYTES = 1024 * 1024
@@ -142,6 +146,26 @@ def _private_dir(path: Path):
 
 # -- setup -----------------------------------------------------------------
 
+def choose_level(cli_level=None, config_file=None):
+    """The log level: command line, then ESPEDY_LOG_LEVEL, then
+    ``[preferences] log_level``, then INFO. Returns ``(level, problem)``;
+    *problem* says why a bad ESPEDY_LOG_LEVEL was ignored, for the log."""
+    if cli_level:
+        return cli_level, None
+    problem = None
+    env = os.environ.get(LEVEL_ENV, "").strip().upper()
+    if env in LOG_LEVELS:
+        return env, None
+    if env:
+        problem = "%s=%s ignored: use one of %s" % (LEVEL_ENV, env, ", ".join(LOG_LEVELS))
+    if config_file is not None:
+        try:
+            return load_preferences(config_file).log_level, problem
+        except (ConfigError, OSError):
+            pass                        # reported by the command that needs the config
+    return "INFO", problem
+
+
 def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
                   trace=None):
     """Send the ``espedy`` loggers to the profile log; returns its path, or None
@@ -164,15 +188,25 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
     logging.getLogger(WIRE).setLevel(logging.DEBUG if trace else logging.INFO)
 
     handlers, warning = [], None
-    log_dir = Path(paths.log_dir)
+    override = os.environ.get(FILE_ENV)
+    if override:
+        # Someone else's directory maybe (/tmp): created private, never chmod-ed.
+        target = Path(override).expanduser()
+        log_dir, crash = target.parent, target.with_name(target.name + ".crash")
+    else:
+        log_dir = Path(paths.log_dir)
+        target, crash = log_dir / LOG_NAME, log_dir / CRASH_NAME
     try:
-        _private_dir(log_dir)
-        handlers.append(PrivateRotatingHandler(log_dir / LOG_NAME, maxBytes=max_bytes,
+        if override:
+            log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        else:
+            _private_dir(log_dir)
+        handlers.append(PrivateRotatingHandler(target, maxBytes=max_bytes,
                                                backupCount=BACKUPS, encoding="utf-8"))
-        _log_file = log_dir / LOG_NAME
+        _log_file = target
     except OSError as exc:
-        warning = "cannot write the log in %s (%s); logging to stderr" % (
-            log_dir, exc.strerror or exc)
+        warning = "cannot write the log %s (%s); logging to stderr" % (
+            target, exc.strerror or exc)
         _log_file = None
     if console or _log_file is None:
         handlers.append(logging.StreamHandler(sys.stderr))
@@ -187,7 +221,7 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
         log.warning("protocol trace is on (%s): every IMAP/SMTP line is logged, "
                     "credentials masked", TRACE_ENV)
     if _log_file is not None:
-        _enable_crash_log(log_dir / CRASH_NAME)
+        _enable_crash_log(crash)
     install_hooks()
     return _log_file
 
