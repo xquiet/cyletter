@@ -26,6 +26,9 @@ malware running as the user while the archive is unlocked, hardware attacks.
 | Attachments | Names reduced to a bare file name; save refuses symlinks, private mode; open uses a private temp dir removed on exit; executable-type files, including double extensions, need confirmation | `test_attachments` |
 | Storage | SQLCipher (AES-256) with Argon2id-derived key; file private (0600) from its first byte including `-wal`/`-shm`; all SQL parameterised (static check); search input bounded and escaped | `test_store`, `test_security_text` |
 | Secrets | Passwords in the OS keyring, never in config or output; failed logins do not echo them | `test_cli`, `test_security_imap` |
+| Log: secrets | Every secret `App` reads, stores or is handed (passphrase, passwords, OAuth tokens, client secret) is registered and replaced by `***` in messages and tracebacks; patterns catch what servers or libraries echo (`LOGIN`, `AUTHENTICATE`, SMTP `AUTH`, `Bearer`, token and secret fields, `code=`, `Authorization:`); the protocol trace masks credentials at the source, shows literals and message data as their size and drops mail addresses; subjects, addresses and bodies are never logged | `test_security_log` (full password + OAuth session at DEBUG with the trace on), `test_logging` |
+| Log injection | One formatter for every record: CR/LF shown as `\r`/`\n`, other controls and bidi overrides stripped; tracebacks are indented continuation lines, so server text cannot forge a record or carry terminal escapes into `less`/`tail` | `test_logging`, `test_security_log` |
+| Log files | Directory 0700, `espedy.log*` and `crash.log` 0600 whatever the umask (looser existing files are tightened); an unwritable directory falls back to stderr; a failing handler never breaks mail handling | `test_logging` |
 
 ## Findings of this pass (all fixed unless noted)
 

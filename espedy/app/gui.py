@@ -20,10 +20,16 @@ from espedy.core.urls import describe_link
 from .cli import App, CliError
 from .config import (MAX_SEND_DELAY, ConfigError, Preferences, load_accounts,
                      load_preferences, save_preferences)
-from .logsetup import run_async
+from .logsetup import register_secret, run_async, wire_trace
 from .viewmodel import EventGuard, MailViewModel, SyncRunner
 
 _log = logging.getLogger(__name__)
+
+TRACE_WARNING = (
+    "The protocol trace is on (ESPEDY_IMAP_TRACE).\n"
+    "Every line exchanged with your mail servers goes to the log file.\n"
+    "Passwords and tokens are masked, but folder names and server replies\n"
+    "are recorded. Turn it off once you have what you need.")
 
 
 def _import_aui():
@@ -875,6 +881,10 @@ class MainWindow:
 
     def run(self):
         self.dlg.open()
+        if wire_trace() and not self._popup(TRACE_WARNING, "&Continue", "&Quit"):
+            self.dlg.destroy()
+            self.temp.cleanup()
+            return
         if not load_accounts(self.app.paths.config_file):
             self.act_add_account()
         guard = EventGuard(lambda: self.set_status("internal error, see the log"))
@@ -897,6 +907,7 @@ def run_gui(app: App):
         passphrase = probe.ask()
         if passphrase is None:
             return
+    register_secret(passphrase)
     try:
         archive = Archive.open(app.paths.archive, passphrase)
     except WrongPassphrase:

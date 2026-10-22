@@ -10,6 +10,7 @@ import faulthandler
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import threading
 import traceback
@@ -19,6 +20,8 @@ from pathlib import Path
 from espedy.core.textsafe import strip_controls
 
 ROOT = "espedy"
+WIRE = ROOT + ".wire"   # protocol trace, see espedy.core.wire
+TRACE_ENV = "ESPEDY_IMAP_TRACE"
 LOG_NAME = "espedy.log"
 CRASH_NAME = "crash.log"
 MAX_BYTES = 1024 * 1024
@@ -27,6 +30,24 @@ MIN_SECRET = 4          # shorter values would blank out ordinary words
 INDENT = "    "         # continuation lines; a record always starts with a digit
 
 log = logging.getLogger(__name__)
+
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_MECHS = r"(?:PLAIN|LOGIN|XOAUTH2|OAUTHBEARER|CRAM-MD5|SCRAM-SHA-\S+)"
+# What a server, a library or an exception might echo back. Each pattern keeps
+# group 1 and replaces the rest of the match with ***. Protocol verbs are
+# matched in upper case only, as they go on the wire, so that log text such as
+# "login as 'ada' refused" is left alone.
+_PATTERNS = [re.compile(p) for p in (
+    r"(\bLOGIN\s+(?:%s|\S+)\s+)(?:%s|\{\d+\+?\}|\S+)" % (_QUOTED, _QUOTED),
+    r"(\bAUTHENTICATE\s+[\w-]+\s+)\S+",
+    r"(\bAUTH\s+%s\s+)(?!%s\b)\S+" % (_MECHS, _MECHS),    # not an EHLO list
+)] + [re.compile(p, re.IGNORECASE) for p in (
+    r"(\bBearer\s+)[\w.~+/-]+=*",
+    r"(\b(?:access_token|refresh_token|id_token|client_secret|code_verifier)"
+    r"[\"']?\s*[=:]\s*[\"']?)[^\s&\"',;}]+",
+    r"([?&]code=)[^\s&#]+",
+    r"(\bAuthorization:\s*).*",
+)]
 
 _secrets = set()
 _secrets_lock = threading.Lock()
@@ -55,6 +76,8 @@ def register_secret(value):
 
 
 def redact(text: str) -> str:
+    for pattern in _PATTERNS:
+        text = pattern.sub(r"\1***", text)
     with _secrets_lock:
         known = sorted(_secrets, key=len, reverse=True)
     for s in known:
@@ -119,12 +142,14 @@ def _private_dir(path: Path):
 
 # -- setup -----------------------------------------------------------------
 
-def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES):
+def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
+                  trace=None):
     """Send the ``espedy`` loggers to the profile log; returns its path, or None
     when the directory is unusable and the log went to stderr instead.
 
-    Safe to call again (tests, a second profile): the previous handlers are
-    closed first."""
+    *trace* turns the protocol trace on; None reads ESPEDY_IMAP_TRACE. Safe to
+    call again (tests, a second profile): the previous handlers are closed
+    first."""
     global _log_file
     logging.raiseExceptions = False     # a broken handler never breaks mail handling
     root = logging.getLogger(ROOT)
@@ -133,6 +158,10 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES):
         h.close()
     _handlers.clear()
     root.setLevel(level)
+    if trace is None:
+        trace = os.environ.get(TRACE_ENV, "") not in ("", "0")
+    # The trace is DEBUG on its own logger, so --log-level DEBUG alone keeps it off.
+    logging.getLogger(WIRE).setLevel(logging.DEBUG if trace else logging.INFO)
 
     handlers, warning = [], None
     log_dir = Path(paths.log_dir)
@@ -154,10 +183,18 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES):
         _handlers.append(h)
     if warning:
         log.warning("%s", warning)
+    if trace:
+        log.warning("protocol trace is on (%s): every IMAP/SMTP line is logged, "
+                    "credentials masked", TRACE_ENV)
     if _log_file is not None:
         _enable_crash_log(log_dir / CRASH_NAME)
     install_hooks()
     return _log_file
+
+
+def wire_trace() -> bool:
+    """True when the protocol trace is on."""
+    return logging.getLogger(WIRE).isEnabledFor(logging.DEBUG)
 
 
 def log_file():

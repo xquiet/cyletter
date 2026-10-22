@@ -367,7 +367,7 @@ def test_session_is_recorded_without_secrets_or_mail(tmp_path, monkeypatch):
         assert run("sync") == 0
     text = (home / "logs" / "espedy.log").read_text()
     for expected in ("created archive", "opened archive", "connecting to 127.0.0.1",
-                     "certificate", "logged in as 'ada' with LOGIN", "sync started",
+                     "certificate", "logged in as 'ada' (LOGIN)", "sync started",
                      "'INBOX': full listing, +1 -0", "outbox 1: sending, 1 recipient(s)",
                      "connecting to SMTP 127.0.0.1", "outbox 1 accepted",
                      "Sent copy filed", "disconnected"):
@@ -393,7 +393,7 @@ def test_refused_login_is_recorded(tmp_path, monkeypatch):
         assert cli.main(["sync"], paths=Paths.default(), secrets=secrets,
                         out=lambda *a: None) == 1
     text = (home / "logs" / "espedy.log").read_text()
-    assert "login as 'ada' with LOGIN refused" in text
+    assert "login as 'ada' refused (LOGIN): NO bad credentials" in text
     assert "hunter2" not in text
 
 

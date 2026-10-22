@@ -1,8 +1,14 @@
 # Logging plan
 
-Status: work items 1 to 3 (§8) are implemented (`app/logsetup.py`, loggers
-in `core` and `app/secrets.py`) and covered by `tests/test_logging.py`; the
-rest is still a plan. The §4 rows for Config, Account wizard and GUI, and the
+Status: work items 1 to 4 (§8) are implemented (`app/logsetup.py`, loggers
+in `core` and `app/secrets.py`, the trace in `core/wire.py`) and covered by
+`tests/test_logging.py` and `tests/test_security_log.py`; the rest is still a
+plan. Item 4 notes: `App` wraps its secret store in `RedactingStore`, so every
+value read or written (token sets included) is registered; the pattern
+verbs (`LOGIN`, `AUTHENTICATE`, `AUTH`) match in upper case only and `AUTH`
+skips EHLO mechanism lists, so ordinary log text is left alone; the trace
+also replaces mail addresses with `(address)`; the GUI asks Continue/Quit
+when it starts with the trace on. The §4 rows for Config, Account wizard and GUI, and the
 Startup details beyond version/Python/platform/command, are app-side and not
 done yet. SMTP queue ids are not logged: smtplib's `sendmail` drops the final
 reply. A protocol error logs at most 200 characters of the last server line,

@@ -27,8 +27,8 @@ from espedy.core.sync import WINDOW, ActionError, actions, fetch_older, sync_acc
 
 from .config import (AccountConfig, ConfigError, Paths, check_delay, load_accounts,
                      load_preferences, save_accounts, save_preferences)
-from .logsetup import log_file, run_async, setup_logging
-from .secrets import KeyringStore, SecretError
+from .logsetup import log_file, register_secret, run_async, setup_logging
+from .secrets import KeyringStore, RedactingStore, SecretError
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +40,10 @@ class CliError(Exception):
 class App:
     def __init__(self, paths, secrets, prompt=getpass.getpass, out=print,
                  opener=None):
-        self.paths, self.secrets, self.prompt = paths, secrets, prompt
+        self.paths, self.prompt = paths, prompt
+        # every secret read or stored is kept out of the log
+        self.secrets = secrets if isinstance(secrets, RedactingStore) \
+            else RedactingStore(secrets)
         self.opener = opener or webbrowser.open
         # Everything printed may come from a hostile mail or server: no terminal
         # escape sequences or control characters get through.
@@ -56,6 +59,7 @@ class App:
                 raise CliError("passphrases differ")
         if not pw:
             raise CliError("empty passphrase refused")
+        register_secret(pw)
         return pw
 
     def open_archive(self):
@@ -101,14 +105,21 @@ class App:
 
     def _oauth_signin(self, cfg, client_secret, cancel=None):
         from espedy.core.oauth import authorize
-        return authorize(cfg.oauth(), cfg.oauth_client_id, client_secret,
-                         login_hint=cfg.username, open_url=self.opener,
-                         notify=self.out, ssl_context=self._ssl_context(cfg),
-                         cancel=cancel)
+        register_secret(client_secret)
+        tokens = authorize(cfg.oauth(), cfg.oauth_client_id, client_secret,
+                           login_hint=cfg.username, open_url=self.opener,
+                           notify=self.out, ssl_context=self._ssl_context(cfg),
+                           cancel=cancel)
+        register_secret(tokens.access)
+        register_secret(tokens.refresh)
+        return tokens
 
     async def check_account(self, cfg, password=None, tokens=None):
         """Connect and sign in with the given credentials, touching nothing.
         Returns the server's capability list; raises on any failure."""
+        register_secret(password)       # the wizard's, not stored yet
+        if tokens is not None:
+            register_secret(tokens.access)
         client = ImapClient(cfg.host, cfg.port, security=cfg.security,
                             allow_insecure=cfg.allow_insecure,
                             ssl_context=self._ssl_context(cfg))

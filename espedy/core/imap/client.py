@@ -9,6 +9,7 @@ import re
 import ssl
 from dataclasses import dataclass, field
 
+from espedy.core import wire
 from espedy.core.tlsinfo import describe_tls
 
 from . import utf7
@@ -21,6 +22,8 @@ MAX_COMMAND_BYTES = 1024 * 1024 * 1024      # all literals of one command
 LINE_LIMIT = 1024 * 1024
 _LITERAL_TAIL = re.compile(rb"\{(\d+)\+?\}$")
 SHOWN_LINE = 200        # how much of an offending server line the log keeps
+SENSITIVE = ("LOGIN", "AUTHENTICATE")      # traced as the verb only
+_LITERAL_MARK = re.compile("\x00(\\d+)\x00")
 
 log = logging.getLogger(__name__)
 
@@ -219,6 +222,9 @@ class ImapClient:
                 continue
             parts.append(line.decode("latin-1"))
             break
+        if wire.tracing():
+            wire.trace(self.host, "S", _LITERAL_MARK.sub(
+                lambda m: "{%d bytes}" % len(literals[int(m.group(1))]), "".join(parts)))
         try:
             return parse_response("".join(parts), literals)
         except ProtocolError as exc:
@@ -249,6 +255,8 @@ class ImapClient:
         line = "%s %s" % (tag, name)
         untagged: list[Response] = []
         literal_plus = "LITERAL+" in self.capabilities
+        if wire.tracing():
+            self._trace_command(tag, name, args)
         for arg in args:
             if isinstance(arg, bytes):
                 marker = "{%d%s}" % (len(arg), "+" if literal_plus else "")
@@ -264,6 +272,8 @@ class ImapClient:
         await self._writer.drain()
         if on_continuation is not None:
             await self._await_continuation(tag, untagged)
+            if wire.tracing():
+                wire.trace(self.host, "C", "*** (SASL response)")
             self._writer.write(on_continuation + b"\r\n")
             await self._writer.drain()
         return await self._finish(tag, untagged, sasl_abort=sasl_abort)
@@ -288,6 +298,8 @@ class ImapClient:
             if resp.kind == "CONTINUE" and sasl_abort is not None and not detail:
                 # a failed SASL attempt: the server explains, we acknowledge
                 detail = self._sasl_detail(resp.text) or "no detail"
+                if wire.tracing():
+                    wire.trace(self.host, "C", "(SASL abort)")
                 self._writer.write(sasl_abort + b"\r\n")
                 await self._writer.drain()
                 continue
@@ -302,6 +314,16 @@ class ImapClient:
                 return CommandResult(resp.kind, resp.text, resp.code, untagged)
             else:
                 raise self._protocol_error("unexpected response: %r" % (resp,))
+
+    def _trace_command(self, tag, name, args):
+        if name in SENSITIVE:
+            mech = args[0].split()[0] if name == "AUTHENTICATE" and args \
+                and isinstance(args[0], str) else ""
+            text = " ".join(x for x in (tag, name, mech, "***") if x)
+        else:
+            text = " ".join([tag, name] + [
+                "{%d bytes}" % len(a) if isinstance(a, bytes) else a for a in args])
+        wire.trace(self.host, "C", text)
 
     # -- session -----------------------------------------------------------
 
@@ -318,9 +340,9 @@ class ImapClient:
         try:
             res = await self.command("LOGIN", _arg(user), _arg(password))
         except ImapCommandError as exc:
-            log.warning("%s: login as %r with LOGIN refused: %s", self.host, user, exc)
+            log.warning("%s: login as %r refused (LOGIN): %s", self.host, user, exc)
             raise
-        log.info("%s: logged in as %r with LOGIN", self.host, user)
+        log.info("%s: logged in as %r (LOGIN)", self.host, user)
         await self._after_auth(res)
 
     async def authenticate(self, mechanism, initial: bytes, abort=b"*", *, user=None):
@@ -344,9 +366,9 @@ class ImapClient:
                         "AUTHENTICATE", mechanism, on_continuation=b64,
                         sasl_abort=abort)
         except ImapCommandError as exc:
-            log.warning("%s: login%s with %s refused: %s", self.host, who, mechanism, exc)
+            log.warning("%s: login%s refused (%s): %s", self.host, who, mechanism, exc)
             raise
-        log.info("%s: logged in%s with %s", self.host, who, mechanism)
+        log.info("%s: logged in%s (%s)", self.host, who, mechanism)
         await self._after_auth(res)
 
     async def authenticate_oauth(self, user, token, mechanism="XOAUTH2"):
@@ -547,6 +569,8 @@ class ImapClient:
             raise ImapError("server does not support IDLE")
         async with self._lock:
             tag = self._next_tag()
+            if wire.tracing():
+                wire.trace(self.host, "C", "%s IDLE" % tag)
             self._writer.write(("%s IDLE\r\n" % tag).encode())
             await self._writer.drain()
             events: list[Response] = []
@@ -570,6 +594,8 @@ class ImapClient:
                     events.append(resp)
                 else:
                     raise self._protocol_error("IDLE ended by server: %r" % (resp,))
+            if wire.tracing():
+                wire.trace(self.host, "C", "DONE")
             self._writer.write(b"DONE\r\n")
             await self._writer.drain()
             res = await self._finish(tag, events, first=pending)

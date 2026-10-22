@@ -90,3 +90,39 @@ class KeyringStore:
 
 def _name(backend):
     return "%s.%s" % (type(backend).__module__, type(backend).__name__)
+
+
+class RedactingStore:
+    """Wraps a store so that every secret read or written is registered for
+    redaction in the log. OAuth token sets register both tokens."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def get(self, key):
+        value = self.inner.get(key)
+        _register(key, value)
+        return value
+
+    def set(self, key, value):
+        _register(key, value)
+        self.inner.set(key, value)
+
+    def delete(self, key):
+        self.inner.delete(key)
+
+
+def _register(key, value):
+    from .logsetup import register_secret
+    if value is None:
+        return
+    if key.startswith("oauth:"):
+        from espedy.core.oauth import ReauthRequired, TokenSet
+        try:
+            tokens = TokenSet.loads(value)
+        except ReauthRequired:
+            return
+        register_secret(tokens.access)
+        register_secret(tokens.refresh)
+    else:
+        register_secret(value)

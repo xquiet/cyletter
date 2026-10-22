@@ -6,6 +6,7 @@ import logging
 import smtplib
 import ssl
 
+from espedy.core import wire
 from espedy.core.tlsinfo import describe_tls
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,46 @@ class SmtpPermanent(SmtpError):
 
 
 class InsecureSmtp(SmtpError):
+    pass
+
+
+class _Traced:
+    """smtplib with the protocol trace. AUTH and the SASL responses after it
+    are logged as "***"; DATA content only as its size."""
+    _in_auth = False
+
+    def putcmd(self, cmd, args=""):
+        if cmd.upper() == "AUTH":
+            self._in_auth = True
+            shown = "AUTH %s ***" % (args.split()[0] if args else "")
+        elif self._in_auth:
+            shown = "*** (SASL response)"
+        else:
+            shown = ("%s %s" % (cmd, args)).strip()
+        if wire.tracing():
+            wire.trace(getattr(self, "_host", "?"), "C", shown)
+        super().putcmd(cmd, args)
+
+    def getreply(self):
+        code, msg = super().getreply()
+        if code != 334:
+            self._in_auth = False
+        if wire.tracing():
+            wire.trace(getattr(self, "_host", "?"), "S", "%d %s" % (
+                code, msg.decode("utf-8", "replace") if isinstance(msg, bytes) else msg))
+        return code, msg
+
+    def data(self, msg):
+        if wire.tracing():
+            wire.trace(getattr(self, "_host", "?"), "C", "{%d bytes}" % len(msg))
+        return super().data(msg)
+
+
+class _SMTP(_Traced, smtplib.SMTP):
+    pass
+
+
+class _SMTP_SSL(_Traced, smtplib.SMTP_SSL):
     pass
 
 
@@ -61,7 +102,7 @@ class SmtpSender:
                 return _first if challenge is None else ABORT[mech].decode("ascii")
             try:
                 smtp.auth(mech, authobject)
-                log.info("%s: logged in as %r with %s", self.host, self.username, mech)
+                log.info("%s: logged in as %r (%s)", self.host, self.username, mech)
                 return
             except smtplib.SMTPAuthenticationError:
                 if force:
@@ -75,11 +116,11 @@ class SmtpSender:
         log.info("connecting to SMTP %s:%d (%s)", self.host, self.port, self.security)
         try:
             if self.security == "tls":
-                smtp = smtplib.SMTP_SSL(self.host, self.port, timeout=self.timeout,
-                                        context=ctx, local_hostname=self.local_hostname)
+                smtp = _SMTP_SSL(self.host, self.port, timeout=self.timeout,
+                                 context=ctx, local_hostname=self.local_hostname)
             else:
-                smtp = smtplib.SMTP(self.host, self.port, timeout=self.timeout,
-                                    local_hostname=self.local_hostname)
+                smtp = _SMTP(self.host, self.port, timeout=self.timeout,
+                             local_hostname=self.local_hostname)
             smtp.ehlo()
             encrypted = self.security == "tls"
             if self.security == "starttls":
