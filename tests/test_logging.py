@@ -337,3 +337,148 @@ def test_sync_runner_logs_failure(paths):
     assert runner.status == "sync failed: server went away"
     text = read_log(paths)
     assert "syncing failed" in text and "ConnectionError: server went away" in text
+
+
+# -- what core records ---------------------------------------------------------
+
+def test_session_is_recorded_without_secrets_or_mail(tmp_path, monkeypatch):
+    from tests.test_cli import MAIL, ServerThread
+    home = tmp_path / "home"
+    monkeypatch.setenv("ESPEDY_HOME", str(home))
+    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw-77")
+    monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "imap-pw-1234")
+    secrets = MemoryStore()
+
+    def run(*argv):
+        return cli.main(list(argv), paths=Paths.default(), secrets=secrets,
+                        out=lambda *a: None)
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        server.srv.users["ada"] = server.smtp.users["ada"] = "imap-pw-1234"
+        server.deliver("INBOX", MAIL)
+        assert run("init") == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), "--email", "ada@x.org",
+                   "--smtp-host", "127.0.0.1", "--smtp-port", str(server.smtp.port),
+                   "--smtp-security", "tls") == 0
+        assert run("sync") == 0
+        assert run("compose", "--to", "bob@x.org", "--subject", "Secret plans",
+                   "-m", "Meet at noon") == 0
+        assert run("sync") == 0
+    text = (home / "logs" / "espedy.log").read_text()
+    for expected in ("created archive", "opened archive", "connecting to 127.0.0.1",
+                     "certificate", "logged in as 'ada' with LOGIN", "sync started",
+                     "'INBOX': full listing, +1 -0", "outbox 1: sending, 1 recipient(s)",
+                     "connecting to SMTP 127.0.0.1", "outbox 1 accepted",
+                     "Sent copy filed", "disconnected"):
+        assert expected in text, expected
+    for secret in ("archive-pw-77", "imap-pw-1234", "Hello wumpus", "quick brown fox",
+                   "Secret plans", "Meet at noon", "ada@x.org", "bob@x.org"):
+        assert secret not in text, secret
+
+
+def test_refused_login_is_recorded(tmp_path, monkeypatch):
+    from tests.test_cli import ServerThread
+    home = tmp_path / "home"
+    monkeypatch.setenv("ESPEDY_HOME", str(home))
+    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
+    monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "hunter2-wrong-password")
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        for argv in (["init"], ["account", "add", "home", "--host", "127.0.0.1",
+                                "--user", "ada", "--port", str(server.srv.port)]):
+            assert cli.main(argv, paths=Paths.default(), secrets=secrets,
+                            out=lambda *a: None) == 0
+        assert cli.main(["sync"], paths=Paths.default(), secrets=secrets,
+                        out=lambda *a: None) == 1
+    text = (home / "logs" / "espedy.log").read_text()
+    assert "login as 'ada' with LOGIN refused" in text
+    assert "hunter2" not in text
+
+
+def test_untrusted_certificate_is_recorded(paths, tmp_path):
+    from espedy.core.imap import ImapClient
+    from tests.fakeimap import FakeImapServer, make_tls_contexts
+    setup_logging(paths)
+    ctx_server, _ = make_tls_contexts(tmp_path)
+
+    async def main():
+        srv = FakeImapServer(tls=ctx_server)
+        await srv.start()
+        try:
+            with pytest.raises(Exception):
+                await ImapClient("127.0.0.1", srv.port).connect()
+        finally:
+            await srv.stop()
+    asyncio.run(main())
+    assert "certificate verification failed" in read_log(paths)
+
+
+def test_protocol_error_logs_the_escaped_line(paths):
+    from espedy.core.imap import ImapClient, ProtocolError
+    setup_logging(paths)
+
+    async def main():
+        async def greet(reader, writer):
+            writer.write(b"* OK hi\x1b]52;c;aGk=\x07\r2026-01-01 forged\x00\r\n")
+            await writer.drain()
+            await reader.read()
+        server = await asyncio.start_server(greet, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            client = ImapClient("127.0.0.1", port, security="none", allow_insecure=True)
+            with pytest.raises(ProtocolError):
+                await client.connect()
+            await client.close()
+        finally:
+            server.close()
+    asyncio.run(main())
+    lines = [l for l in read_log(paths).splitlines() if "protocol error" in l]
+    assert len(lines) == 1
+    assert "NUL byte in response" in lines[0] and "\\r2026-01-01 forged" in lines[0]
+    assert "\x1b" not in lines[0] and "\x07" not in lines[0]
+
+
+def test_archive_open_and_wrong_passphrase(paths):
+    from espedy.core.store import Archive, WrongPassphrase
+    setup_logging(paths)
+    Archive.create(paths.archive, "right-pass").close()
+    with pytest.raises(WrongPassphrase):
+        Archive.open(paths.archive, "wrong-pass")
+    Archive.open(paths.archive, "right-pass").close()
+    text = read_log(paths)
+    assert "WARNING espedy.core.store.archive" in text and "wrong passphrase" in text
+    assert "opened archive" in text and "KDF profile 1" in text
+    assert "right-pass" not in text and "wrong-pass" not in text
+
+
+def test_keyring_backend_skipped_once(paths):
+    from espedy.app.secrets import KeyringStore
+    setup_logging(paths)
+
+    class Broken:
+        def get_password(self, service, key):
+            raise RuntimeError("no bus")
+
+        def set_password(self, service, key, value):
+            raise RuntimeError("no bus")
+
+    class Working:
+        store = {}
+
+        def get_password(self, service, key):
+            return self.store.get(key)
+
+        def set_password(self, service, key, value):
+            self.store[key] = value
+
+    class Chain:
+        backends = [Broken(), Working()]
+    ks = KeyringStore(Chain())
+    ks.set("imap:home", "kr-secret-value")
+    assert ks.get("imap:home") == "kr-secret-value"
+    text = read_log(paths)
+    assert text.count("skipped: RuntimeError: no bus") == 1
+    assert "keyring backends:" in text
+    assert "kr-secret-value" not in text and "imap:home" not in text

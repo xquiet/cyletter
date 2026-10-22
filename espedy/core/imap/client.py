@@ -4,9 +4,12 @@
 import asyncio
 import base64
 import functools
+import logging
 import re
 import ssl
 from dataclasses import dataclass, field
+
+from espedy.core.tlsinfo import describe_tls
 
 from . import utf7
 from .errors import (ImapCommandError, ImapError, InsecureConnection,
@@ -17,18 +20,21 @@ MAX_LITERAL = 256 * 1024 * 1024
 MAX_COMMAND_BYTES = 1024 * 1024 * 1024      # all literals of one command
 LINE_LIMIT = 1024 * 1024
 _LITERAL_TAIL = re.compile(rb"\{(\d+)\+?\}$")
+SHOWN_LINE = 200        # how much of an offending server line the log keeps
+
+log = logging.getLogger(__name__)
 
 
 def _guard(fn):
     """Turn crashes on malformed server data into ProtocolError."""
     @functools.wraps(fn)
-    async def wrapper(*args, **kwargs):
+    async def wrapper(self, *args, **kwargs):
         try:
-            return await fn(*args, **kwargs)
+            return await fn(self, *args, **kwargs)
         except (ValueError, IndexError, KeyError, TypeError, AttributeError,
                 OverflowError) as exc:
-            raise ProtocolError("malformed server response (%s)" %
-                                type(exc).__name__) from exc
+            raise self._protocol_error("malformed server response (%s)" %
+                                       type(exc).__name__) from exc
     return wrapper
 
 
@@ -82,22 +88,39 @@ class ImapClient:
         self.greeting: Response | None = None
         self.enabled: set[str] = set()
         self._cmd_bytes = 0
+        self._last_line = ""
 
     # -- connection --------------------------------------------------------
 
     async def connect(self):
-        if self.security == "tls":
-            ctx = self._ctx or ssl.create_default_context()
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port, ssl=ctx,
-                                        server_hostname=self.host,
-                                        limit=LINE_LIMIT), self._timeout)
-            self.encrypted = True
-        else:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port,
-                                        limit=LINE_LIMIT), self._timeout)
+        log.info("connecting to %s:%d (%s)", self.host, self.port, self.security)
+        try:
+            if self.security == "tls":
+                ctx = self._ctx or ssl.create_default_context()
+                self._reader, self._writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port, ssl=ctx,
+                                            server_hostname=self.host,
+                                            limit=LINE_LIMIT), self._timeout)
+                self.encrypted = True
+                self._log_tls()
+            else:
+                self._reader, self._writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port,
+                                            limit=LINE_LIMIT), self._timeout)
+        except ssl.SSLCertVerificationError as exc:
+            log.error("%s: certificate verification failed: %s", self.host,
+                      exc.verify_message or exc)
+            raise
+        except asyncio.TimeoutError:
+            log.error("%s:%d: no connection within %g s", self.host, self.port,
+                      self._timeout)
+            raise
+        except OSError as exc:
+            log.error("%s:%d: cannot connect: %s", self.host, self.port, exc)
+            raise
         self.greeting = await self._read_response()
+        log.info("%s: greeting %s %s", self.host, self.greeting.kind,
+                 self.greeting.text[:SHOWN_LINE])
         if self.greeting.kind not in ("OK", "PREAUTH"):
             raise ImapError("server refused connection: %s" % self.greeting.text)
         self._absorb(self.greeting)
@@ -105,20 +128,39 @@ class ImapClient:
             await self.capability()
         if self.security == "starttls":
             await self._starttls()
+        log.debug("%s: capabilities %s", self.host, " ".join(sorted(self.capabilities)))
 
     async def _starttls(self):
         if "STARTTLS" not in self.capabilities:
+            log.error("%s: server does not offer STARTTLS", self.host)
             raise InsecureConnection("server does not offer STARTTLS")
         await self.command("STARTTLS")
         if getattr(self._reader, "_buffer", b""):
             # Bytes queued behind the STARTTLS reply were sent in clear text; a
             # man in the middle could use them to inject responses after TLS.
-            raise ProtocolError("unexpected data after STARTTLS reply")
+            raise self._protocol_error("unexpected data after STARTTLS reply")
         ctx = self._ctx or ssl.create_default_context()
-        await self._writer.start_tls(ctx, server_hostname=self.host)
+        try:
+            await self._writer.start_tls(ctx, server_hostname=self.host)
+        except ssl.SSLCertVerificationError as exc:
+            log.error("%s: certificate verification failed: %s", self.host,
+                      exc.verify_message or exc)
+            raise
         self.encrypted = True
+        log.info("%s: STARTTLS done", self.host)
+        self._log_tls()
         self.capabilities.clear()
         await self.capability()
+
+    def _log_tls(self):
+        log.info("%s: %s", self.host, describe_tls(
+            self._writer.get_extra_info("ssl_object")))
+
+    def _protocol_error(self, message):
+        """A ProtocolError, logged with the last line the server sent."""
+        log.error("%s: protocol error: %s; last line: %r", self.host, message,
+                  self._last_line[:SHOWN_LINE])
+        return ProtocolError(message)
 
     async def logout(self):
         try:
@@ -129,6 +171,7 @@ class ImapClient:
 
     async def close(self):
         if self._writer is not None:
+            log.info("%s: disconnected", self.host)
             self._writer.close()
             try:
                 await self._writer.wait_closed()
@@ -146,23 +189,29 @@ class ImapClient:
             try:
                 line = await asyncio.wait_for(self._reader.readline(), wait)
             except (ValueError, asyncio.LimitOverrunError) as exc:
-                raise ProtocolError("response line too long") from exc
+                raise self._protocol_error("response line too long") from exc
+            except asyncio.TimeoutError:
+                log.error("%s: no reply within %g s", self.host, wait)
+                raise
             wait = self._timeout
             if not line.endswith(b"\r\n"):
+                log.warning("%s: connection closed by server", self.host)
                 raise ConnectionError("connection closed by server")
             line = line[:-2]
+            self._last_line = line[:SHOWN_LINE].decode("latin-1")
             if b"\x00" in line:
-                raise ProtocolError("NUL byte in response")
+                raise self._protocol_error("NUL byte in response")
             m = _LITERAL_TAIL.search(line)
             if m:
                 n = int(m.group(1))
                 self._cmd_bytes += n
                 if n > MAX_LITERAL or self._cmd_bytes > MAX_COMMAND_BYTES:
-                    raise ProtocolError("literal too large: %d" % n)
+                    raise self._protocol_error("literal too large: %d" % n)
                 try:
                     data = await asyncio.wait_for(
                         self._reader.readexactly(n), self._timeout)
                 except asyncio.IncompleteReadError as exc:
+                    log.warning("%s: connection closed by server", self.host)
                     raise ConnectionError("connection closed by server") from exc
                 literals.append(data)
                 parts.append(line[:m.start()].decode("latin-1")
@@ -170,7 +219,11 @@ class ImapClient:
                 continue
             parts.append(line.decode("latin-1"))
             break
-        return parse_response("".join(parts), literals)
+        try:
+            return parse_response("".join(parts), literals)
+        except ProtocolError as exc:
+            self._protocol_error(str(exc))
+            raise
 
     def _next_tag(self):
         self._tagno += 1
@@ -248,7 +301,7 @@ class ImapClient:
                     raise ImapCommandError(resp.kind, text, resp.code)
                 return CommandResult(resp.kind, resp.text, resp.code, untagged)
             else:
-                raise ProtocolError("unexpected response: %r" % (resp,))
+                raise self._protocol_error("unexpected response: %r" % (resp,))
 
     # -- session -----------------------------------------------------------
 
@@ -260,27 +313,40 @@ class ImapClient:
     async def login(self, user, password):
         self._require_secure()
         if "LOGINDISABLED" in self.capabilities:
+            log.error("%s: server has disabled LOGIN", self.host)
             raise ImapError("server has disabled LOGIN")
-        res = await self.command("LOGIN", _arg(user), _arg(password))
+        try:
+            res = await self.command("LOGIN", _arg(user), _arg(password))
+        except ImapCommandError as exc:
+            log.warning("%s: login as %r with LOGIN refused: %s", self.host, user, exc)
+            raise
+        log.info("%s: logged in as %r with LOGIN", self.host, user)
         await self._after_auth(res)
 
-    async def authenticate(self, mechanism, initial: bytes, abort=b"*"):
+    async def authenticate(self, mechanism, initial: bytes, abort=b"*", *, user=None):
         """SASL with a single client response (PLAIN, XOAUTH2, OAUTHBEARER).
 
         If the server answers with a further challenge the attempt failed; it
-        is acknowledged with ``abort`` and the final NO is raised.
+        is acknowledged with ``abort`` and the final NO is raised. *user* only
+        names the account in the log.
         """
         self._require_secure()
         b64 = base64.b64encode(initial)
-        async with self._lock:
-            if "SASL-IR" in self.capabilities:
-                res = await self._command(
-                    "AUTHENTICATE", "%s %s" % (mechanism, b64.decode("ascii")),
-                    sasl_abort=abort)
-            else:
-                res = await self._command(
-                    "AUTHENTICATE", mechanism, on_continuation=b64,
-                    sasl_abort=abort)
+        who = "" if user is None else " as %r" % user
+        try:
+            async with self._lock:
+                if "SASL-IR" in self.capabilities:
+                    res = await self._command(
+                        "AUTHENTICATE", "%s %s" % (mechanism, b64.decode("ascii")),
+                        sasl_abort=abort)
+                else:
+                    res = await self._command(
+                        "AUTHENTICATE", mechanism, on_continuation=b64,
+                        sasl_abort=abort)
+        except ImapCommandError as exc:
+            log.warning("%s: login%s with %s refused: %s", self.host, who, mechanism, exc)
+            raise
+        log.info("%s: logged in%s with %s", self.host, who, mechanism)
         await self._after_auth(res)
 
     async def authenticate_oauth(self, user, token, mechanism="XOAUTH2"):
@@ -290,7 +356,7 @@ class ImapClient:
             raise ImapError("server does not offer %s" % mechanism)
         await self.authenticate(
             mechanism, initial_response(mechanism, user, token, self.host,
-                                        self.port), abort=ABORT[mechanism])
+                                        self.port), abort=ABORT[mechanism], user=user)
 
     @staticmethod
     def _sasl_detail(text):
@@ -303,7 +369,7 @@ class ImapClient:
 
     async def authenticate_plain(self, user, password):
         await self.authenticate(
-            "PLAIN", b"\x00" + user.encode() + b"\x00" + password.encode())
+            "PLAIN", b"\x00" + user.encode() + b"\x00" + password.encode(), user=user)
 
     async def _after_auth(self, res):
         """Capabilities may change after login; re-ask unless the server told us."""
@@ -322,7 +388,10 @@ class ImapClient:
     async def enable(self, *caps):
         caps = [c for c in caps if c.upper() in self.capabilities]
         if caps and "ENABLE" in self.capabilities:
+            before = set(self.enabled)
             await self.command("ENABLE", " ".join(caps))
+            if self.enabled != before:
+                log.info("%s: enabled %s", self.host, " ".join(sorted(self.enabled)))
 
     # -- mailboxes ---------------------------------------------------------
 
@@ -500,7 +569,7 @@ class ImapClient:
                     self._absorb(resp)
                     events.append(resp)
                 else:
-                    raise ProtocolError("IDLE ended by server: %r" % (resp,))
+                    raise self._protocol_error("IDLE ended by server: %r" % (resp,))
             self._writer.write(b"DONE\r\n")
             await self._writer.drain()
             res = await self._finish(tag, events, first=pending)

@@ -1,8 +1,12 @@
 # Logging plan
 
-Status: work items 1 and 2 (§8) are implemented in `app/logsetup.py` and
-covered by `tests/test_logging.py`; the rest is still a plan. Notes from the
-implementation: `cli.main` sets logging up before anything else and `run_gui`
+Status: work items 1 to 3 (§8) are implemented (`app/logsetup.py`, loggers
+in `core` and `app/secrets.py`) and covered by `tests/test_logging.py`; the
+rest is still a plan. The §4 rows for Config, Account wizard and GUI, and the
+Startup details beyond version/Python/platform/command, are app-side and not
+done yet. SMTP queue ids are not logged: smtplib's `sendmail` drops the final
+reply. A protocol error logs at most 200 characters of the last server line,
+escaped. Notes from items 1 and 2: `cli.main` sets logging up before anything else and `run_gui`
 is only reached through it, so it does not repeat the call; a `Paths` built
 without `log_dir` logs to `logs/` next to its `config.toml`; secrets shorter
 than 4 characters are not redacted (they would blank out ordinary words); the

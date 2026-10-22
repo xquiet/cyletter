@@ -2,12 +2,15 @@
 """Turn raw RFC 5322 bytes into what a reading pane needs. Never raises."""
 
 import html as _html
+import logging
 import re
 from dataclasses import dataclass, field
 from email import policy
 from email import policy as _policy
 from email.header import decode_header, make_header
 from email.parser import BytesHeaderParser, BytesParser
+
+log = logging.getLogger(__name__)
 
 MAX_CID_BYTES = 8 * 1024 * 1024
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/jpg", "image/gif",
@@ -100,7 +103,8 @@ def text_to_html(text: str) -> str:
 def render_message(raw: bytes) -> RenderedMessage:
     try:
         msg = BytesParser(policy=policy.default).parsebytes(raw)
-    except Exception:           # RecursionError on absurd nesting, bad input
+    except Exception as exc:    # RecursionError on absurd nesting, bad input
+        log.debug("render: %s while parsing; headers only", type(exc).__name__)
         try:
             msg = BytesHeaderParser(policy=policy.default).parsebytes(raw)
         except Exception:
@@ -130,8 +134,8 @@ def render_message(raw: bytes) -> RenderedMessage:
         plain = _content(p) if p is not None else None
         h = msg.get_body(preferencelist=("html",))
         html = _content(h) if h is not None else None
-    except Exception:
-        pass
+    except Exception as exc:
+        log.debug("render: %s while extracting the body", type(exc).__name__)
     out.has_html = bool(html)
     out.text = plain if plain else (html_to_text(html) if html else "")
     out.html = html if html else text_to_html(out.text)
@@ -149,6 +153,6 @@ def render_message(raw: bytes) -> RenderedMessage:
                 data = part.get_payload(decode=True) or b""
                 out.attachments.append(Attachment(
                     part.get_filename() or "(unnamed)", ctype, len(data), data))
-    except Exception:
-        pass
+    except Exception as exc:
+        log.debug("render: %s while listing parts", type(exc).__name__)
     return out

@@ -7,9 +7,12 @@ is reported; the following pull restores the server's truth locally. An op
 whose folder changed UIDVALIDITY is dropped as stale: its UID means nothing.
 """
 
+import logging
 from dataclasses import dataclass, field
 
 from espedy.core.imap import ImapError
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -29,6 +32,7 @@ async def push_ops(archive, account_id, client) -> PushResult:
                 sel = await client.select(p["folder"], encoded=True)
                 current, current_uv = p["folder"], sel.uidvalidity
             if p.get("uidvalidity") not in (None, current_uv):
+                log.warning("change %d (%s) dropped: UIDVALIDITY changed", op_id, kind)
                 result.dropped.append((kind, "stale: UIDVALIDITY changed"))
             else:
                 uid = str(p["uid"])
@@ -40,12 +44,17 @@ async def push_ops(archive, account_id, client) -> PushResult:
                     await client.uid_store(uid, "+FLAGS", ["\\Deleted"])
                     await client.uid_expunge(uid)
                 else:
+                    log.warning("change %d dropped: unknown operation %r", op_id, kind)
                     result.dropped.append((kind, "unknown operation"))
                     archive.delete_op(op_id)
                     continue
                 result.done += 1
+                log.debug("change %d (%s) of UID %s pushed", op_id, kind, uid)
         except ImapError as exc:
+            log.warning("change %d (%s) dropped: %s", op_id, kind, exc)
             result.dropped.append((kind, str(exc)))
             current = None          # server state uncertain: reselect next time
         archive.delete_op(op_id)
+    if result.done or result.dropped:
+        log.info("pushed %d change(s), dropped %d", result.done, len(result.dropped))
     return result

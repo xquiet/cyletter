@@ -8,12 +8,15 @@ Rows held for later (send_after in the future) are left alone until they fall
 due, so the user can still cancel them.
 """
 
+import logging
 import time
 from dataclasses import dataclass, field
 
 from espedy.core.imap import ImapError
 
 from .client import SmtpPermanent, SmtpTemporary
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -41,21 +44,29 @@ async def send_outbox(archive, account_id, sender, now=None) -> OutboxResult:
     now = time.time() if now is None else now
     for item in archive.outbox_items(account_id, state="queued"):
         if item["send_after"] > now:
+            log.info("outbox %d held for %s", item["id"],
+                     describe_wait(item["send_after"] - now))
             result.held.append((item["id"], item["send_after"]))
             continue
         raw = archive.outbox_raw(item["id"])
+        log.info("outbox %d: sending, %d recipient(s), %d bytes", item["id"],
+                 len(item["rcpts"]), len(raw))
         try:
             refused = await sender.send(item["mail_from"], item["rcpts"], raw)
         except SmtpTemporary as exc:
+            log.warning("outbox %d deferred: %s", item["id"], exc)
             archive.outbox_update(item["id"], error=str(exc), attempt=True)
             result.deferred = str(exc)
             return result
         except SmtpPermanent as exc:
+            log.error("outbox %d failed: %s", item["id"], exc)
             archive.outbox_update(item["id"], state="failed", error=str(exc),
                                   attempt=True)
             result.failed.append((item["id"], str(exc)))
             continue
+        log.info("outbox %d accepted", item["id"])
         if refused:
+            log.warning("outbox %d: %d recipient(s) refused", item["id"], len(refused))
             result.warnings.append((item["id"], "refused: %s" % ", ".join(refused)))
         sent_folder = archive.special_folder(account_id, "sent")
         info = archive.folder_info(sent_folder) if sent_folder else None
@@ -81,8 +92,10 @@ async def append_sent_copies(archive, account_id, client) -> int:
         try:
             await client.append(info["remote_name"], archive.outbox_raw(item["id"]),
                                 flags=["\\Seen"], encoded=True)
+            log.info("outbox %d: Sent copy filed in %r", item["id"], info["remote_name"])
             done += 1
-        except ImapError:
-            pass            # the mail is out; losing the filed copy beats a resend
+        except ImapError as exc:
+            # the mail is out; losing the filed copy beats a resend
+            log.warning("outbox %d: Sent copy lost: %s", item["id"], exc)
         archive.outbox_delete(item["id"])
     return done

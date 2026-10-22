@@ -2,8 +2,13 @@
 """SMTP submission (RFC 6409) over smtplib, run in a worker thread."""
 
 import asyncio
+import logging
 import smtplib
 import ssl
+
+from espedy.core.tlsinfo import describe_tls
+
+log = logging.getLogger(__name__)
 
 SECURITY_MODES = ("tls", "starttls", "none")
 
@@ -56,15 +61,18 @@ class SmtpSender:
                 return _first if challenge is None else ABORT[mech].decode("ascii")
             try:
                 smtp.auth(mech, authobject)
+                log.info("%s: logged in as %r with %s", self.host, self.username, mech)
                 return
             except smtplib.SMTPAuthenticationError:
                 if force:
                     raise                   # a fresh token was refused too
+                log.info("%s: token refused, retrying with a fresh one", self.host)
 
     def send_sync(self, mail_from, rcpts, raw: bytes) -> dict:
         """Send one message; return ``{rcpt: (code, reason)}`` for refused ones."""
         ctx = self._ctx or ssl.create_default_context()
         smtp = None
+        log.info("connecting to SMTP %s:%d (%s)", self.host, self.port, self.security)
         try:
             if self.security == "tls":
                 smtp = smtplib.SMTP_SSL(self.host, self.port, timeout=self.timeout,
@@ -76,10 +84,14 @@ class SmtpSender:
             encrypted = self.security == "tls"
             if self.security == "starttls":
                 if not smtp.has_extn("starttls"):
+                    log.error("%s: server does not offer STARTTLS", self.host)
                     raise InsecureSmtp("server does not offer STARTTLS")
                 smtp.starttls(context=ctx)
                 smtp.ehlo()
                 encrypted = True
+            if encrypted:
+                log.info("%s: %s", self.host, describe_tls(smtp.sock))
+            log.debug("%s: extensions %s", self.host, " ".join(sorted(smtp.esmtp_features)))
             if self.username:
                 if not encrypted and not self.allow_insecure:
                     raise InsecureSmtp("refusing to send credentials in clear text")
@@ -87,7 +99,13 @@ class SmtpSender:
                     self._auth_oauth(smtp)
                 else:
                     smtp.login(self.username, self.password or "")
-            return smtp.sendmail(mail_from, list(rcpts), raw)
+                    log.info("%s: logged in as %r with a password", self.host,
+                             self.username)
+            rcpts = list(rcpts)
+            refused = smtp.sendmail(mail_from, rcpts, raw)
+            log.info("%s: message accepted, %d recipient(s), %d refused, %d bytes",
+                     self.host, len(rcpts), len(refused), len(raw))
+            return refused
         except smtplib.SMTPRecipientsRefused as exc:
             raise SmtpPermanent("all recipients refused: %s" % exc.recipients) from exc
         except smtplib.SMTPAuthenticationError as exc:

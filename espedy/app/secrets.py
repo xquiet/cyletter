@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Secret storage. Production uses the OS keyring; tests use MemoryStore."""
 
+import logging
+
+log = logging.getLogger(__name__)
+
 SERVICE = "espedy"
 
 
@@ -37,6 +41,8 @@ class KeyringStore:
             import keyring as keyring_module
             keyring = keyring_module.get_keyring()
         self._backends = list(getattr(keyring, "backends", None) or [keyring])
+        self._skipped = set()
+        log.info("keyring backends: %s", ", ".join(_name(b) for b in self._backends))
 
     def get(self, key):
         error, answered = None, False
@@ -44,12 +50,14 @@ class KeyringStore:
             try:
                 value = backend.get_password(SERVICE, key)
             except Exception as exc:  # keyring raises backend-specific errors
+                self._skip(backend, exc)
                 error = exc
                 continue
             if value is not None:
                 return value
             answered = True
         if not answered and error is not None:
+            log.error("no keyring backend answered: %s", error)
             raise SecretError("keyring unavailable: %s" % error) from error
         return None
 
@@ -60,7 +68,9 @@ class KeyringStore:
                 backend.set_password(SERVICE, key, value)
                 return
             except Exception as exc:
+                self._skip(backend, exc)
                 error = exc
+        log.error("no keyring backend could store a secret: %s", error)
         raise SecretError("keyring unavailable: %s" % error) from error
 
     def delete(self, key):
@@ -69,3 +79,14 @@ class KeyringStore:
                 backend.delete_password(SERVICE, key)
             except Exception:
                 pass
+
+    def _skip(self, backend, exc):
+        """Warn once per backend; the key name and value are never logged."""
+        if id(backend) not in self._skipped:
+            self._skipped.add(id(backend))
+            log.warning("keyring backend %s skipped: %s: %s", _name(backend),
+                        type(exc).__name__, exc)
+
+
+def _name(backend):
+    return "%s.%s" % (type(backend).__module__, type(backend).__name__)

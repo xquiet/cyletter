@@ -8,12 +8,15 @@ for display lives in espedy.core.mime.render.
 """
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from email import policy
 from email.header import decode_header, make_header
 from email.parser import BytesHeaderParser, BytesParser
 from email.utils import parsedate_to_datetime
+
+log = logging.getLogger(__name__)
 
 PREVIEW_CHARS = 200
 MAX_BODY_CHARS = 1_000_000          # indexed text is capped, the raw stays whole
@@ -71,7 +74,8 @@ def _part_text(part):
 def parse_info(raw: bytes) -> MessageInfo:
     try:
         msg = _PARSER.parsebytes(raw)
-    except Exception:           # e.g. RecursionError on absurdly nested multipart
+    except Exception as exc:    # e.g. RecursionError on absurdly nested multipart
+        log.debug("index: %s while parsing; headers only", type(exc).__name__)
         msg = _HEADER_PARSER.parsebytes(raw)        # headers only: no recursion
     date = None
     try:
@@ -95,8 +99,8 @@ def parse_info(raw: bytes) -> MessageInfo:
                 plain = _part_text(part)
             elif ctype == "text/html" and html is None:
                 html = _part_text(part)
-    except Exception:
-        pass
+    except Exception as exc:
+        log.debug("index: %s while walking parts", type(exc).__name__)
     if plain:
         body_text = plain
     elif html:

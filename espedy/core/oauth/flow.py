@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import threading
 import time
@@ -18,6 +19,8 @@ from espedy.core.textsafe import strip_controls
 from .errors import OAuthError, ReauthRequired
 from .providers import check_endpoint
 from .tokens import TokenSet
+
+log = logging.getLogger(__name__)
 
 MAX_RESPONSE = 1 << 20
 HTTP_TIMEOUT = 20.0
@@ -99,8 +102,14 @@ def refresh(provider, client_id, client_secret, refresh_token, *,
               "client_id": client_id}
     if client_secret:
         fields["client_secret"] = client_secret
-    return _tokens_from(_post(provider.token_url, fields, ssl_context),
-                        refresh_token, clock)
+    try:
+        tokens = _tokens_from(_post(provider.token_url, fields, ssl_context),
+                              refresh_token, clock)
+    except OAuthError as exc:
+        log.warning("%s: token refresh failed: %s", provider.name, exc)
+        raise
+    log.info("%s: access token refreshed", provider.name)
+    return tokens
 
 
 class _Callback:
@@ -162,6 +171,7 @@ def authorize(provider, client_id, client_secret, *, login_hint="", open_url,
     server = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)   # port picked first
     port = server.server_address[1]
     server.RequestHandlerClass = _handler_for(cb, port)
+    server.handle_error = _handler_error      # not a traceback on stderr
     redirect = "http://%s:%d/callback" % (provider.redirect_host, port)
     params = [("response_type", "code"), ("client_id", client_id),
               ("redirect_uri", redirect), ("scope", provider.scope),
@@ -173,19 +183,23 @@ def authorize(provider, client_id, client_secret, *, login_hint="", open_url,
     url = provider.auth_url + ("&" if "?" in provider.auth_url else "?") \
         + urllib.parse.urlencode(params)
     server.timeout = 0.2
-    thread = threading.Thread(target=_serve, args=(server, cb), daemon=True)
+    thread = threading.Thread(target=_serve, args=(server, cb), daemon=True,
+                              name="oauth-loopback")
     thread.start()
+    log.info("%s: browser sign-in started, loopback port %d", provider.name, port)
     try:
         notify("Open this address to sign in:\n  %s" % url)
         try:
             open_url(url)
-        except Exception:
-            pass                        # the printed URL is the fallback
+        except Exception as exc:        # the printed URL is the fallback
+            log.warning("cannot open the browser: %s", exc)
         deadline = time.monotonic() + timeout
         while not cb.done.wait(0.1):
             if cancel is not None and cancel.is_set():
+                log.info("%s: browser sign-in cancelled", provider.name)
                 raise OAuthError("sign-in cancelled")
             if time.monotonic() >= deadline:
+                log.warning("%s: browser sign-in timed out", provider.name)
                 raise OAuthError("sign-in timed out")
     finally:
         cb.done.set()
@@ -193,19 +207,32 @@ def authorize(provider, client_id, client_secret, *, login_hint="", open_url,
         server.server_close()
     p = cb.params or {}
     if "error" in p:
-        raise OAuthError("sign-in refused: %s" % strip_controls(
+        exc = OAuthError("sign-in refused: %s" % strip_controls(
             p["error"] + " " + p.get("error_description", ""))[:200])
+        log.warning("%s: %s", provider.name, exc)
+        raise exc
     code = p.get("code")
     if not code:
+        log.warning("%s: sign-in returned no code", provider.name)
         raise OAuthError("sign-in returned no code")
     fields = {"grant_type": "authorization_code", "code": code,
               "redirect_uri": redirect, "client_id": client_id,
               "code_verifier": verifier}
     if client_secret:
         fields["client_secret"] = client_secret
-    return _tokens_from(_post(provider.token_url, fields, ssl_context), "", clock)
+    try:
+        tokens = _tokens_from(_post(provider.token_url, fields, ssl_context), "", clock)
+    except OAuthError as exc:
+        log.warning("%s: code exchange failed: %s", provider.name, exc)
+        raise
+    log.info("%s: browser sign-in finished", provider.name)
+    return tokens
 
 
 def _serve(server, cb):
     while not cb.done.is_set():
         server.handle_request()
+
+
+def _handler_error(_request, _client_address):
+    log.exception("error in the sign-in callback handler")

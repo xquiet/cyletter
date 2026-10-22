@@ -16,9 +16,13 @@ nothing below it. ``fetch_older`` moves the floor down on request. A floor
 of None means nothing older is left out.
 """
 
+import logging
+import time
 from dataclasses import dataclass
 
 from .push import push_ops
+
+log = logging.getLogger(__name__)
 
 SPECIAL_USE = {
     "\\sent": "sent", "\\drafts": "drafts", "\\trash": "trash",
@@ -88,6 +92,8 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
                        push=True, window=WINDOW):
     """Push queued changes, then pull every selectable folder."""
     results = SyncReport()
+    started = time.monotonic()
+    log.info("account %d: sync started", account_id)
     if push:
         results.push = await push_ops(archive, account_id, client)
         from espedy.core.smtp import append_sent_copies
@@ -103,6 +109,8 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
         results[info.name] = await sync_folder(
             archive, fid, client, info.name, batch=batch, window=window,
             raw_name=info.raw_name)
+    log.info("account %d: sync finished, %d folder(s) in %.1f s", account_id,
+             len(results), time.monotonic() - started)
     return results
 
 
@@ -111,6 +119,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
     """*window*: how many messages a folder filled from empty gets (None: all).
     *raw_name*: the name as the server sent it, selected instead of *name*."""
     res = FolderResult(name)
+    started = time.monotonic()
 
     async def select(**kw):
         if raw_name is not None:
@@ -133,6 +142,8 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         sel = await select()
 
     if saved_uv is not None and sel.uidvalidity != saved_uv:
+        log.warning("%r: UIDVALIDITY changed from %s to %s, downloading again",
+                    name, saved_uv, sel.uidvalidity)
         archive.clear_folder(folder_id)
         archive.set_folder_sync_state(folder_id, sel.uidvalidity, None)
         local, saved_ms, use_qresync, floor = {}, None, False, None
@@ -144,6 +155,9 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
     new_uids: set[int] = set()
     server_uids = None              # the full listing, when this path has one
 
+    path = ("QRESYNC" if use_qresync else "full listing" if sel.exists and not local
+            else "CONDSTORE" if sel.exists and track_modseq and saved_ms is not None
+            and not res.reset else "flag comparison" if sel.exists else "empty")
     if use_qresync:
         gone = [u for u in sel.vanished if u in local]
         archive.delete_by_uids(folder_id, gone)
@@ -197,6 +211,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
     if floor is not None:
         new_uids = {u for u in new_uids if u >= floor}
     if floor != old_floor:              # before downloading: a rerun keeps it
+        log.info("%r: fetch floor %s -> %s", name, old_floor, floor)
         archive.set_folder_floor(folder_id, floor)
 
     res.added += await _download(archive, folder_id, client, sorted(new_uids),
@@ -205,6 +220,8 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
     archive.set_folder_sync_state(
         folder_id, sel.uidvalidity,
         sel.highestmodseq if track_modseq else None)
+    log.info("%r: %s, +%d -%d, %d flag change(s), %.1f s", name, path, res.added,
+             res.removed, res.flags_changed, time.monotonic() - started)
     return res
 
 
@@ -224,6 +241,7 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
     sel = await client.select(archive.folder_info(folder_id)["remote_name"],
                               encoded=True)
     if sel.uidvalidity != saved_uv:
+        log.warning("%r: UIDVALIDITY changed; older mail waits for a full sync", name)
         res.skipped = True
         return res
     local = archive.local_messages(folder_id)
@@ -235,6 +253,8 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
     res.added = await _download(archive, folder_id, client, todo, batch,
                                 track_modseq)
+    log.info("%r: older mail, %s requested, %d downloaded, fetch floor %s -> %s",
+             name, "all" if count is None else count, res.added, floor, new_floor)
     return res
 
 
@@ -243,7 +263,9 @@ async def _download(archive, folder_id, client, uids, batch, track_modseq) -> in
     added = 0
     for i in range(0, len(uids), batch):
         chunk = uids[i:i + batch]
+        t0 = time.monotonic()
         got = await client.uid_fetch(",".join(map(str, chunk)), fetch_items)
+        log.debug("fetched %d message(s) in %.2f s", len(got), time.monotonic() - t0)
         with archive.transaction():
             for uid in chunk:
                 d = got.get(uid)
@@ -262,6 +284,7 @@ def _apply_flags(archive, folder_id, uid, d, local) -> int:
     ms = _modseq(d)
     if new == old and (ms is None or ms == old_ms):
         return 0
+    log.debug("UID %d flags %r -> %r", uid, old, new)
     archive.update_message_flags(folder_id, uid, new, ms if ms is not None else old_ms)
     local[uid] = (new, ms if ms is not None else old_ms)
     return int(new != old)

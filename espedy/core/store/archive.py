@@ -2,6 +2,7 @@
 """Encrypted SQLite archive (SQLCipher). One class for profile and user archives."""
 
 import json
+import logging
 import os
 import time
 import zlib
@@ -12,6 +13,8 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from . import kdf, schema
 from .mimeinfo import parse_info
+
+log = logging.getLogger(__name__)
 
 
 MAX_QUERY_CHARS = 500
@@ -106,7 +109,10 @@ class Archive:
             conn.close()
             path.unlink(missing_ok=True)
             raise
-        return cls(path, conn, key, salt)
+        arch = cls(path, conn, key, salt)
+        log.info("created archive %s (format %d, KDF profile %d, FTS5 %s)", path,
+                 schema.SCHEMA_VERSION, kdf_profile, "yes" if arch.has_fts else "no")
+        return arch
 
     @classmethod
     def open(cls, path, passphrase):
@@ -115,7 +121,7 @@ class Archive:
             salt = fh.read(kdf.SALT_BYTES)
         if len(salt) != kdf.SALT_BYTES:
             raise ArchiveError("not an espedy archive: %s" % path)
-        for params in kdf.KDF_PROFILES.values():
+        for profile, params in kdf.KDF_PROFILES.items():
             key = kdf.derive_key(passphrase, salt, params)
             conn = sqlcipher.connect(str(path))
             try:
@@ -130,7 +136,11 @@ class Archive:
             except Exception:
                 conn.close()
                 raise
-            return cls(path, conn, key, salt)
+            arch = cls(path, conn, key, salt)
+            log.info("opened archive %s (format %d, KDF profile %d, FTS5 %s)", path,
+                     schema.SCHEMA_VERSION, profile, "yes" if arch.has_fts else "no")
+            return arch
+        log.warning("wrong passphrase for archive %s", path)
         raise WrongPassphrase(str(path))
 
     @staticmethod
@@ -138,12 +148,16 @@ class Archive:
         """Bring an older archive to SCHEMA_VERSION; refuse a newer one."""
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > schema.SCHEMA_VERSION:
+            log.error("archive format %d is newer than this espedy (%d)",
+                      version, schema.SCHEMA_VERSION)
             raise ArchiveError("archive format %d is newer than this espedy (%d)"
                                % (version, schema.SCHEMA_VERSION))
         if version == schema.SCHEMA_VERSION:
             return
         with conn:
             while version < schema.SCHEMA_VERSION:
+                log.info("migrating archive format %d to %d", version, version + 1)
+                log.debug("migration SQL: %s", schema.MIGRATIONS[version])
                 conn.execute(schema.MIGRATIONS[version])
                 version += 1
             conn.execute("UPDATE meta SET value = ? WHERE key = 'format_version'",
@@ -170,6 +184,7 @@ class Archive:
         self._set_meta("kdf_profile", str(kdf_profile))
         self._conn.commit()
         self._key, self._salt = key, salt
+        log.info("archive passphrase changed (KDF profile %d)", kdf_profile)
 
     @property
     def derived_key(self) -> bytes:
@@ -541,6 +556,7 @@ class Archive:
         """Rebuild the derived search index from stored raw messages."""
         if not self.has_fts:
             return
+        log.info("rebuilding the search index")
         with self.transaction():
             self._conn.execute("DELETE FROM message_fts")
             for mid, codec, raw in self._conn.execute(
