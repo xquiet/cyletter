@@ -1,0 +1,83 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<h1>espedy manual</h1>
+<p>Version @VERSION@. espedy is a mail client for IMAP and SMTP accounts. It keeps a
+copy of your mail in an encrypted archive on this computer, so you can read and
+search it without a connection.</p>
+
+<h2>Getting started</h2>
+<p>The first time, run <code>espedy init</code> to create the archive. You choose a
+passphrase: it encrypts everything espedy stores. With <code>--remember</code> the
+passphrase is kept in the system keyring, so you are not asked for it again.</p>
+<p>Open the window with <code>espedy gui</code>. If there is no account yet, the
+<b>Add a mail account</b> form opens by itself; later it is under
+<b>File &gt; Add account...</b>.</p>
+<ul>
+<li>Type your e-mail address and press <b>Detect servers</b>: espedy fills in the
+IMAP and SMTP servers when it can find them.</li>
+<li>Under <b>Sign in with</b>, choose a password, Google or Microsoft. Google and
+Microsoft open your browser to sign in; espedy never sees that password.</li>
+<li><b>Add</b> tests the connection before saving anything.</li>
+</ul>
+<p>Passwords and sign-in tokens go to the system keyring, never to the
+configuration file.</p>
+
+<h2>Reading mail</h2>
+<p>Folders are on the left, the messages of the selected folder in the middle
+and the selected message below them.</p>
+<ul>
+<li>The first time a folder is synchronised, only its newest 25 messages are
+downloaded. <b>Load 25 older messages</b> under the list fetches the next ones.</li>
+<li><b>Plain text</b> shows the text version of a message instead of its HTML.</li>
+<li>Pictures and other content from the internet are blocked, because they tell
+the sender when you read the mail. <b>Load remote content</b> shows them for the
+message you are reading.</li>
+<li>Clicking a link never opens it straight away: espedy shows where it really
+leads, warns about tricks such as look-alike addresses, and asks first.</li>
+<li>Attachments are listed under the message. <b>Save...</b> stores one;
+<b>Open</b> opens a private temporary copy. Files that can run programs ask
+for confirmation first.</li>
+<li>The <b>Message</b> menu marks messages read or unread, flags them and deletes
+them. Changes apply at once and reach the server at the next synchronisation.</li>
+</ul>
+
+<h2>Writing mail</h2>
+<p>The <b>Compose</b> menu has <b>New message</b>, <b>Reply</b>, <b>Reply to all</b>
+and <b>Forward</b>. <b>Send</b> puts the message in the outbox; it leaves with the
+next synchronisation.</p>
+<p><b>Hold before sending</b> keeps a message in the outbox for a while, so you can
+still change your mind. <b>File &gt; Preferences...</b> can hold every new
+message. <b>Compose &gt; Outbox...</b> lists the waiting messages: <b>Send now</b>
+releases one, <b>Cancel sending</b> removes it.</p>
+<p>A message the server accepted is never sent twice. A copy goes to the Sent folder
+on the server.</p>
+
+<h2>Synchronising</h2>
+<p><b>File &gt; Sync now</b> synchronises all accounts. espedy also starts a
+synchronisation by itself after you add an account, change or send a message,
+and when held mail falls due. It sends your changes and the
+outbox first, then downloads new mail. The server is always right: a message
+deleted on the server disappears here too.</p>
+<p>When something goes wrong, the status line says so. <b>File &gt; Sync report</b>
+shows what the last run did.</p>
+
+<h2>Preferences and the log</h2>
+<p><b>File &gt; Preferences...</b> sets how outgoing mail is held and how much the
+log records (<b>Log level</b>). The log is a text file that helps find out what
+went wrong; <b>File &gt; Open log folder</b> shows it. It never contains passwords,
+subjects, addresses or message text, so you can attach it to a bug report.</p>
+
+<h2>Command line</h2>
+<p>Everything also works from a terminal, for example:</p>
+<ul>
+<li><code>espedy sync</code>: synchronise all accounts.</li>
+<li><code>espedy folders</code>, <code>espedy list INBOX</code>,
+<code>espedy show ID</code>, <code>espedy search WORDS</code>: browse the archive.</li>
+<li><code>espedy compose --to ADDRESS -m TEXT</code>, <code>espedy reply ID</code>,
+<code>espedy forward ID --to ADDRESS</code>: write mail.</li>
+<li><code>espedy outbox</code>: see waiting mail; <code>send-now</code>,
+<code>retry</code> and <code>delete</code> act on one.</li>
+<li><code>espedy older FOLDER</code>: download older messages.</li>
+<li><code>espedy settings</code>: show or change preferences.</li>
+</ul>
+<p><code>espedy --help</code> and <code>espedy COMMAND --help</code> list every
+option.</p>

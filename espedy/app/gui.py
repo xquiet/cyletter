@@ -18,7 +18,7 @@ from espedy.core.textsafe import safe_label
 from espedy.core.urls import describe_link
 
 from .cli import App, CliError
-from . import logsetup
+from . import about, logsetup
 from .config import (LOG_LEVELS, MAX_SEND_DELAY, ConfigError, Preferences,
                      load_accounts, load_preferences, save_preferences)
 from .logsetup import register_secret, run_async, wire_trace
@@ -95,6 +95,10 @@ class MainWindow:
         self.mi_replyall = bar.addItem(new_menu, "Reply to &all", icon_name="mail-reply-all")
         self.mi_forward = bar.addItem(new_menu, "&Forward", icon_name="mail-forward")
         self.mi_outbox = bar.addItem(new_menu, "&Outbox...", icon_name="mail-queue")
+        help_menu = bar.addMenu("&Help")
+        self.mi_manual = bar.addItem(help_menu, "&Manual", icon_name="help-contents")
+        self.mi_credits = bar.addItem(help_menu, "&Credits...", icon_name="help-about")
+        self.mi_about = bar.addItem(help_menu, "&About espedy...", icon_name="help-about")
 
         split = f.createPaned(root, yui.YUIDimension.YD_HORIZ)
         left = f.createVBox(split)
@@ -306,6 +310,59 @@ class MainWindow:
             text += "\nWarning:\n" + "\n".join("- " + w for w in info.warnings)
         if self._popup(text, "&Open"):
             webbrowser.open(info.url)
+
+    # -- help --------------------------------------------------------------
+
+    def show_manual(self):
+        """The manual in a sanitising HTML view; links go through open_link."""
+        try:
+            html = about.manual_html()
+        except OSError as exc:
+            self.set_status("manual not found: %s" % exc)
+            return
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        try:
+            area = f.createMinSize(box, 640, 480)
+        except Exception:               # not every back end sizes popups
+            area = box
+        view = f.createHtmlView(area, "")
+        view.setHtml(html)
+        row = f.createHBox(box)
+        f.createHStretch(row)
+        b_close = f.createPushButton(row, "C&lose")
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() != yui.YEventType.WidgetEvent:
+                continue
+            if ev.widget() == b_close:
+                break
+            if ev.widget() == view:
+                self.open_link(view.lastActivatedUrl())
+        dlg.destroy()
+
+    def show_credits(self):
+        self._popup(about.credits_text(), "&Close", cancel=None)
+
+    def show_about(self):
+        """manatools' About dialog, fed with espedy's metadata."""
+        app = self.ui.app()
+        for key, value in about.about_metadata().items():
+            try:
+                setattr(app, key, value)
+            except Exception:           # a back end without that field
+                _log.debug("about: cannot set %s", key)
+        try:
+            from manatools.ui.common import AboutDialog
+        except ImportError:
+            self._popup("%s %s\n\n%s\n\nLicence: %s" % (
+                about.NAME, about.version(), about.DESCRIPTION, about.LICENSE),
+                "&Close", cancel=None)
+            return
+        AboutDialog()
 
     # -- account wizard ----------------------------------------------------
 
@@ -847,6 +904,12 @@ class MainWindow:
                 self.preferences_dialog()
             elif item is self.mi_outbox:
                 self.outbox_dialog()
+            elif item is self.mi_manual:
+                self.show_manual()
+            elif item is self.mi_credits:
+                self.show_credits()
+            elif item is self.mi_about:
+                self.show_about()
             elif item is self.mi_logdir:
                 self.open_log_folder()
             elif item is self.mi_report:

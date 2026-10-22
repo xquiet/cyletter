@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Help menu texts: manual, credits, About metadata."""
+
+import re
+
+import espedy
+from espedy.app import about
+
+
+def test_manual_ships_and_is_self_contained():
+    html = about.manual_html()
+    assert "<h1>espedy manual</h1>" in html
+    assert "Version %s." % espedy.__version__ in html and "@VERSION@" not in html
+    # nothing to fetch, nothing to run: it is shown like a mail
+    assert not re.search(r"<(script|img|iframe|link|style|object)\b", html, re.I)
+    assert not re.search(r"\b(src|href)\s*=", html, re.I)
+
+
+def test_manual_names_real_menu_items():
+    html = about.manual_html()
+    for label in ("File &gt; Sync now", "File &gt; Sync report", "File &gt; Preferences...",
+                  "File &gt; Open log folder", "Compose &gt; Outbox...", "Load 25 older messages",
+                  "Load remote content", "Plain text", "Detect servers"):
+        assert label in html, label
+
+
+def test_credits_name_manatools():
+    text = about.credits_text()
+    assert "python-manatools" in text and "Angelo Naselli" in text
+    assert "LGPL-2.1-or-later" in text
+    assert "<" not in text                     # plain labels, no markup
+    assert "python-manatools" in about.credits_html()
+
+
+def test_about_metadata():
+    meta = about.about_metadata()
+    assert meta["application_name"] == "espedy"
+    assert meta["version"] == espedy.__version__
+    assert meta["license"] == "GPL-3.0-or-later"
+    assert set(meta) == {"application_name", "version", "authors", "description",
+                         "license", "credits"}

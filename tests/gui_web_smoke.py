@@ -162,6 +162,11 @@ def main():
                               "item": lambda s: win.mi_logdir})())
     check("open log folder", len(opened_dirs) == 1 and Path(opened_dirs[0]).is_dir(),
           opened_dirs)
+    shown.clear()
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_credits})())
+    check("credits name python-manatools", shown and "python-manatools" in shown[0][0]
+          and "Angelo Naselli" in shown[0][0], shown)
     win.temp.cleanup()
 
     # composing: a reply draft is prepared from the stored mail and queued
@@ -277,6 +282,13 @@ def main():
     win.preferences_dialog()
     win.outbox_dialog()
     check("preferences and outbox dialogs build", len(built) == 3)
+    win.show_manual()
+    check("manual dialog builds", len(built) == 4)
+    win.show_about()
+    check("about dialog builds", len(built) == 5)
+    app_meta = win.ui.app()
+    check("about metadata set", app_meta.application_name == "espedy"
+          and "python-manatools" in app_meta.credits, app_meta.application_name)
     win.factory.createPopupDialog = real_popup
 
     print()
