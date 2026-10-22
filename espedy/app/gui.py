@@ -18,8 +18,9 @@ from espedy.core.textsafe import safe_label
 from espedy.core.urls import describe_link
 
 from .cli import App, CliError
-from .config import (MAX_SEND_DELAY, ConfigError, Preferences, load_accounts,
-                     load_preferences, save_preferences)
+from . import logsetup
+from .config import (LOG_LEVELS, MAX_SEND_DELAY, ConfigError, Preferences,
+                     load_accounts, load_preferences, save_preferences)
 from .logsetup import register_secret, run_async, wire_trace
 from .viewmodel import EventGuard, MailViewModel, SyncRunner
 
@@ -78,6 +79,7 @@ class MainWindow:
         file_menu = bar.addMenu("&File")
         self.mi_sync = bar.addItem(file_menu, "&Sync now", icon_name="mail-send-receive")
         self.mi_report = bar.addItem(file_menu, "Sync &report", icon_name="view-list-text")
+        self.mi_logdir = bar.addItem(file_menu, "Open &log folder", icon_name="folder-open")
         self.mi_addacc = bar.addItem(file_menu, "&Add account...", icon_name="list-add")
         self.mi_prefs = bar.addItem(file_menu, "&Preferences...",
                                     icon_name="preferences-system")
@@ -488,27 +490,35 @@ class MainWindow:
                    opener=self.app.opener)
 
     def _default_sync(self):
-        log = []
-        quiet = self._quiet_app(log)
-        try:
-            run_async(quiet.sync())
-        finally:
-            self.sync_log = log
+        run_async(self._quiet_app([]).sync())
 
     def _default_older(self, folder_id):
-        log = []
-        try:
-            n = run_async(self._quiet_app(log).fetch_older(folder_id))
-        finally:
-            self.sync_log = log
+        n = run_async(self._quiet_app([]).fetch_older(folder_id))
         return "%d older message(s) downloaded" % n
+
+    def _reported(self, fn):
+        """Run *fn* (on the worker thread) and keep what it logged for
+        File > Sync report."""
+        with logsetup.capture() as lines:
+            try:
+                return fn()
+            finally:
+                self.sync_log = list(lines)
+
+    def open_log_folder(self):
+        where = logsetup.log_file()
+        folder = where.parent if where is not None else self.app.paths.log_dir
+        if not folder.is_dir():
+            self.set_status("no log folder yet")
+        elif not self._open_file(str(folder)):
+            self.set_status("no application could open %s" % folder)
 
     def load_older(self):
         """Download the next WINDOW older messages of the folder shown."""
         fid = self.current_folder
         if fid is None or not self.vm.has_older(fid):
             return
-        if not self.runner.start(lambda: self._older_fn(fid),
+        if not self.runner.start(lambda: self._reported(lambda: self._older_fn(fid)),
                                  status="downloading older messages..."):
             self.set_status("a sync is running; try again when it finishes")
             return
@@ -682,6 +692,10 @@ class MainWindow:
         secs = f.createIntField(box, "Hold for (seconds)", 0, MAX_SEND_DELAY,
                                 prefs.send_delay)
         f.createLabel(box, "While a message is held, Compose > Outbox can cancel it.")
+        f.createLabel(box, "Log")
+        from manatools.aui.yui_common import YItem
+        level = f.createComboBox(box, "Log &level")
+        level.addItems([YItem(x, selected=(x == prefs.log_level)) for x in LOG_LEVELS])
         error = f.createLabel(box, "")
         row = f.createHBox(box)
         f.createHStretch(row)
@@ -698,11 +712,15 @@ class MainWindow:
             if ev.widget() == b_ok:
                 prefs.delay_send = chk.value() == yui.YCheckBoxState.YCheckBox_on
                 prefs.send_delay = int(secs.value())
+                item = level.selectedItem()
+                if item is not None and item.label() in LOG_LEVELS:
+                    prefs.log_level = item.label()
                 try:
                     save_preferences(self.app.paths.config_file, prefs)
                 except (ConfigError, OSError) as exc:
                     error.setText(safe_label("cannot save: %s" % exc))
                     continue
+                logsetup.set_level(prefs.log_level)
                 self.set_status("preferences saved")
                 break
         dlg.destroy()
@@ -777,15 +795,14 @@ class MainWindow:
 
     def start_sync(self):
         started = time.time()
-        if self.runner.start(self._sync_fn):
+        if self.runner.start(lambda: self._reported(self._sync_fn)):
             self.sync_started = started
             self.set_status("syncing...")
 
     def poll_sync(self):
         if self.runner.done.is_set():
             self.runner.done.clear()
-            problems = [l for l in self.sync_log if any(
-                k in l for k in ("FAILED", "dropped", "deferred", "warning"))]
+            problems = logsetup.problems(self.sync_log)
             note = self.runner.status
             if problems:
                 note += "; %d problem(s), see File > Sync report" % len(problems)
@@ -830,6 +847,8 @@ class MainWindow:
                 self.preferences_dialog()
             elif item is self.mi_outbox:
                 self.outbox_dialog()
+            elif item is self.mi_logdir:
+                self.open_log_folder()
             elif item is self.mi_report:
                 text = "\n".join(self.sync_log[-25:]) or "No sync has run yet."
                 self._popup(text, "&Close", cancel=None)

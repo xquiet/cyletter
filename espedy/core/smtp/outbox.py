@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field
 
 from espedy.core.imap import ImapError
+from espedy.core.textsafe import mask_addresses
 
 from .client import SmtpPermanent, SmtpTemporary
 
@@ -54,12 +55,12 @@ async def send_outbox(archive, account_id, sender, now=None) -> OutboxResult:
         try:
             refused = await sender.send(item["mail_from"], item["rcpts"], raw)
         except SmtpTemporary as exc:
-            log.warning("outbox %d deferred: %s", item["id"], exc)
+            log.warning("outbox %d deferred: %s", item["id"], mask_addresses(exc))
             archive.outbox_update(item["id"], error=str(exc), attempt=True)
             result.deferred = str(exc)
             return result
         except SmtpPermanent as exc:
-            log.error("outbox %d failed: %s", item["id"], exc)
+            log.error("outbox %d failed: %s", item["id"], mask_addresses(exc))
             archive.outbox_update(item["id"], state="failed", error=str(exc),
                                   attempt=True)
             result.failed.append((item["id"], str(exc)))
@@ -96,6 +97,6 @@ async def append_sent_copies(archive, account_id, client) -> int:
             done += 1
         except ImapError as exc:
             # the mail is out; losing the filed copy beats a resend
-            log.warning("outbox %d: Sent copy lost: %s", item["id"], exc)
+            log.warning("outbox %d: Sent copy lost: %s", item["id"], mask_addresses(exc))
         archive.outbox_delete(item["id"])
     return done

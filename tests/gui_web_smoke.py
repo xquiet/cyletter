@@ -155,6 +155,13 @@ def main():
     win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
                               "item": lambda s: win.mi_report})())
     check("sync report shows problems", shown and "FAILED" in shown[0][0], shown)
+    opened_dirs = []
+    win._open_file = lambda p: opened_dirs.append(p) or True
+    win.app.paths.log_dir.mkdir(parents=True, exist_ok=True)
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_logdir})())
+    check("open log folder", len(opened_dirs) == 1 and Path(opened_dirs[0]).is_dir(),
+          opened_dirs)
     win.temp.cleanup()
 
     # composing: a reply draft is prepared from the stored mail and queued
@@ -237,6 +244,21 @@ def main():
     win.handle(tick)
     check("older fetch reported", "2 older message(s)" in win.status.text()
           and not win.btn_older.isEnabled(), win.status.text())
+
+    # the sync report holds what the run logged; warnings count as problems
+    import logging
+
+    def warning_sync():
+        logging.getLogger("espedy.core.sync.push").warning(
+            "change 1 (flags) dropped: NO gone")
+    win._sync_fn = warning_sync
+    win.start_sync()
+    win.runner._thread.join(5)
+    win.handle(tick)
+    check("sync report captured the run", any("dropped" in l for l in win.sync_log),
+          win.sync_log)
+    check("problem counted in the status line", "1 problem(s)" in win.status.text(),
+          win.status.text())
 
     # the dialogs build on this backend (closed straight away)
     real_popup = win.factory.createPopupDialog

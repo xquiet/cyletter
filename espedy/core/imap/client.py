@@ -10,6 +10,7 @@ import ssl
 from dataclasses import dataclass, field
 
 from espedy.core import wire
+from espedy.core.textsafe import mask_addresses
 from espedy.core.tlsinfo import describe_tls
 
 from . import utf7
@@ -161,8 +162,8 @@ class ImapClient:
 
     def _protocol_error(self, message):
         """A ProtocolError, logged with the last line the server sent."""
-        log.error("%s: protocol error: %s; last line: %r", self.host, message,
-                  self._last_line[:SHOWN_LINE])
+        log.error("%s: protocol error: %s; last line: %r", self.host,
+                  mask_addresses(message), mask_addresses(self._last_line[:SHOWN_LINE]))
         return ProtocolError(message)
 
     async def logout(self):

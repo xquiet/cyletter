@@ -6,6 +6,7 @@ logging.getLogger(__name__). See docs/LOGGING.md.
 """
 
 import asyncio
+import collections
 import faulthandler
 import logging
 import logging.handlers
@@ -14,6 +15,7 @@ import re
 import sys
 import threading
 import traceback
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -130,6 +132,55 @@ class SafeFormatter(logging.Formatter):
         return "\n".join([line] + [INDENT + escape(x) for x in extra])
 
 
+class ReportFormatter(SafeFormatter):
+    """``<HH:MM:SS> <LEVEL> <message>`` for File > Sync report; an exception
+    shows as its last line only."""
+
+    def format(self, record):
+        line = "%s %-7s %s" % (
+            datetime.fromtimestamp(record.created).strftime("%H:%M:%S"),
+            record.levelname, escape(record.getMessage()))
+        if record.exc_info and not record.exc_text:
+            record.exc_text = "".join(traceback.format_exception(*record.exc_info))
+        if record.exc_text:
+            line += ": " + escape(record.exc_text.strip().splitlines()[-1])
+        return line
+
+
+class CaptureHandler(logging.Handler):
+    """Keeps the last *limit* records of a run in memory, formatted."""
+
+    def __init__(self, level=logging.INFO, limit=1000):
+        super().__init__(level)
+        self.lines = collections.deque(maxlen=limit)
+        self.setFormatter(ReportFormatter())
+        self.addFilter(RedactFilter())
+
+    def emit(self, record):
+        try:
+            self.lines.append(self.format(record))
+        except Exception:
+            self.handleError(record)
+
+
+@contextmanager
+def capture(level=logging.INFO):
+    """Collect the records logged inside the block (every thread); yields the
+    list-like deque of report lines."""
+    h = CaptureHandler(level)
+    root = logging.getLogger(ROOT)
+    root.addHandler(h)
+    try:
+        yield h.lines
+    finally:
+        root.removeHandler(h)
+
+
+def problems(lines):
+    """Report lines at WARNING or above."""
+    return [l for l in lines if l[9:].split(" ", 1)[0] in ("WARNING", "ERROR", "CRITICAL")]
+
+
 class PrivateRotatingHandler(logging.handlers.RotatingFileHandler):
     """RotatingFileHandler whose files are created 0600 whatever the umask."""
 
@@ -181,7 +232,7 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
         root.removeHandler(h)
         h.close()
     _handlers.clear()
-    root.setLevel(level)
+    set_level(level)
     if trace is None:
         trace = os.environ.get(TRACE_ENV, "") not in ("", "0")
     # The trace is DEBUG on its own logger, so --log-level DEBUG alone keeps it off.
@@ -211,6 +262,7 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
     if console or _log_file is None:
         handlers.append(logging.StreamHandler(sys.stderr))
     for h in handlers:
+        h.setLevel(level)
         h.setFormatter(SafeFormatter())
         h.addFilter(RedactFilter())
         root.addHandler(h)
@@ -224,6 +276,22 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
         _enable_crash_log(crash)
     install_hooks()
     return _log_file
+
+
+def set_level(level):
+    """Level of the log file (and stderr mirror). The loggers stay at INFO or
+    below so that File > Sync report can still capture INFO records."""
+    if isinstance(level, str):
+        level = logging.getLevelName(level.upper())
+    logging.getLogger(ROOT).setLevel(min(level, logging.INFO))
+    for h in _handlers:
+        h.setLevel(level)
+
+
+def current_level() -> str:
+    """Name of the level the log file records."""
+    level = _handlers[0].level if _handlers else logging.getLogger(ROOT).level
+    return logging.getLevelName(level)
 
 
 def wire_trace() -> bool:

@@ -19,6 +19,17 @@ def strip_controls(text: str) -> str:
     return _CONTROLS.sub("", str(text))
 
 
+# Quotes, braces and backquotes are legal in a local part but rare; leaving
+# them out keeps repr() and JSON punctuation around an address intact.
+_ADDRESS = re.compile(r"[\w.!#$%&*+/=?^~-]+@[\w-]+(?:\.[\w-]+)*")
+
+
+def mask_addresses(text) -> str:
+    """Replace mail addresses with "(address)": for the log, where server
+    replies (refused recipients, for one) must not carry them."""
+    return _ADDRESS.sub("(address)", str(text))
+
+
 def safe_label(text: str, limit: int = 300) -> str:
     """Text for a GUI label: controls removed, no markup characters, bounded.
 

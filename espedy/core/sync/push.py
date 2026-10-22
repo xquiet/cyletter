@@ -11,6 +11,7 @@ import logging
 from dataclasses import dataclass, field
 
 from espedy.core.imap import ImapError
+from espedy.core.textsafe import mask_addresses
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ async def push_ops(archive, account_id, client) -> PushResult:
                 result.done += 1
                 log.debug("change %d (%s) of UID %s pushed", op_id, kind, uid)
         except ImapError as exc:
-            log.warning("change %d (%s) dropped: %s", op_id, kind, exc)
+            log.warning("change %d (%s) dropped: %s", op_id, kind, mask_addresses(exc))
             result.dropped.append((kind, str(exc)))
             current = None          # server state uncertain: reselect next time
         archive.delete_op(op_id)

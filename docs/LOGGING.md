@@ -1,6 +1,6 @@
 # Logging plan
 
-Status: work items 1 to 5 (§8) are implemented (`app/logsetup.py`, loggers
+Status: work items 1 to 6 (§8) are implemented (`app/logsetup.py`, loggers
 in `core` and `app/secrets.py`, the trace in `core/wire.py`) and covered by
 `tests/test_logging.py` and `tests/test_security_log.py`; the rest is still a
 plan. Item 4 notes: `App` wraps its secret store in `RedactingStore`, so every
@@ -14,7 +14,15 @@ stores the preference; `log_level` in `config.toml` must be upper case,
 while the command line and `ESPEDY_LOG_LEVEL` accept any case; a bad
 `ESPEDY_LOG_LEVEL` is ignored with a warning in the log; with
 `ESPEDY_LOG_FILE` the crash log is `<file>.crash`, and an existing parent
-directory keeps its mode. The §4 rows for Config, Account wizard and GUI, and the
+directory keeps its mode. Item 6 notes: File > Sync report shows the
+records a sync or older-mail run logged (captured at INFO whatever the file
+level: the loggers stay at INFO or below and each handler filters to the
+chosen level), and the status line counts WARNING and worse as problems;
+File > Open log folder; the log level is in Preferences and applies at once.
+`App.out` lines are deliberately *not* sent to the log: `show`, `list`, the
+sign-in URL and refused-recipient warnings carry bodies, subjects or
+addresses. Server errors that may echo an address (SMTP refusals, dropped
+changes, protocol errors) pass through `textsafe.mask_addresses`. The §4 rows for Config, Account wizard and GUI, and the
 Startup details beyond version/Python/platform/command, are app-side and not
 done yet. SMTP queue ids are not logged: smtplib's `sendmail` drops the final
 reply. A protocol error logs at most 200 characters of the last server line,

@@ -7,12 +7,12 @@ message data as their size, and every line loses its mail addresses.
 """
 
 import logging
-import re
+
+from espedy.core.textsafe import mask_addresses
 
 log = logging.getLogger("espedy.wire")
 
 MAX_SHOWN = 2000
-_ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)*")
 
 
 def tracing() -> bool:
@@ -21,7 +21,7 @@ def tracing() -> bool:
 
 def trace(host, direction, text):
     """Log one line; *direction* is "C" (sent) or "S" (received)."""
-    text = _ADDRESS.sub("(address)", text)
+    text = mask_addresses(text)
     if len(text) > MAX_SHOWN:
         text = text[:MAX_SHOWN] + "... (%d chars)" % len(text)
     log.debug("%s %s: %s", host, direction, text)

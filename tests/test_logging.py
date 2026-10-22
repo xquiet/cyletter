@@ -536,16 +536,79 @@ def test_cli_switches(tmp_path, monkeypatch, capsys):
     assert run("-v", "folders") == 0
     assert "command folders" in capsys.readouterr().err        # -v mirrors to stderr
     assert run("--log-level", "debug", "folders") == 0
-    assert logging.getLogger(logsetup.ROOT).level == logging.DEBUG
+    assert logsetup.current_level() == "DEBUG"
     assert "command folders" not in capsys.readouterr().err
     assert run("settings", "--log-level", "warning") == 0
     assert "log_level = \"WARNING\"" in paths.config_file.read_text()
     assert run("folders") == 0
-    assert logging.getLogger(logsetup.ROOT).level == logging.WARNING
+    assert logsetup.current_level() == "WARNING"
     monkeypatch.setenv(logsetup.LEVEL_ENV, "ERROR")
     assert run("folders") == 0
-    assert logging.getLogger(logsetup.ROOT).level == logging.ERROR
+    assert logsetup.current_level() == "ERROR"
     assert run("--log-level", "INFO", "folders") == 0
-    assert logging.getLogger(logsetup.ROOT).level == logging.INFO
+    assert logsetup.current_level() == "INFO"
     with pytest.raises(SystemExit):
         run("--log-level", "LOUD", "folders")
+
+
+def test_capture_gets_info_while_file_records_warnings(paths):
+    setup_logging(paths, level="WARNING")
+    log = logging.getLogger("espedy.core.sync.engine")
+    with logsetup.capture() as lines:
+        log.info("'INBOX': full listing, +3 -0")
+        log.debug("not in the report")
+        log.warning("change 4 (move) dropped: NO gone\r\nforged")
+        try:
+            raise ConnectionError("server went away")
+        except ConnectionError:
+            logging.getLogger("espedy.app.viewmodel").exception("syncing failed")
+    log.warning("after the run")
+    lines = list(lines)
+    assert len(lines) == 3
+    assert re.match(r"^\d\d:\d\d:\d\d INFO    'INBOX': full listing", lines[0])
+    assert "WARNING change 4 (move) dropped: NO gone\\r\\nforged" in lines[1]
+    assert lines[2].endswith("syncing failed: ConnectionError: server went away")
+    assert logsetup.problems(lines) == lines[1:]
+    text = read_log(paths)
+    assert "full listing" not in text and "dropped" in text
+
+
+def test_capture_redacts(paths):
+    setup_logging(paths)
+    register_secret("capture-secret")
+    with logsetup.capture() as lines:
+        logging.getLogger("espedy.x").warning("echo capture-secret")
+    assert list(lines)[0].endswith("echo ***")
+
+
+def test_set_level_applies_at_once(paths):
+    setup_logging(paths, level="ERROR")
+    logsetup.set_level("DEBUG")
+    assert logsetup.current_level() == "DEBUG"
+    logging.getLogger("espedy.x").debug("now visible")
+    assert "now visible" in read_log(paths)
+
+
+def test_outbox_failure_hides_addresses(paths):
+    from espedy.core.smtp import SmtpPermanent
+    from espedy.core.smtp.outbox import send_outbox
+
+    class Archive:
+        def outbox_items(self, account_id, state):
+            return [{"id": 7, "send_after": 0, "mail_from": "ada@x.org",
+                     "rcpts": ["bob@x.org"]}]
+
+        def outbox_raw(self, oid):
+            return b"raw"
+
+        def outbox_update(self, *a, **k):
+            pass
+
+    class Sender:
+        async def send(self, *a):
+            raise SmtpPermanent("all recipients refused: {'bob@x.org': (550, b'no')}")
+    setup_logging(paths)
+    asyncio.run(send_outbox(Archive(), 1, Sender()))
+    text = read_log(paths)
+    assert "outbox 7 failed: all recipients refused: {'(address)'" in text
+    assert "bob@x.org" not in text
