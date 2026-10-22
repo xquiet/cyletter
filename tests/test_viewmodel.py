@@ -44,6 +44,13 @@ def test_messages_newest_first_and_unread(vm):
     assert [r.unread for r in rows] == [True, False]
 
 
+def test_has_older_follows_the_fetch_floor(vm):
+    inbox = vm.ids["inbox"]
+    assert not vm.has_older(inbox) and not vm.has_older(None)
+    vm.archive.set_folder_floor(inbox, 1)
+    assert vm.has_older(inbox)
+
+
 def test_list_is_capped(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
     with Archive.create(tmp_path / "b.espedy", "pw") as a:
@@ -76,6 +83,11 @@ def test_sync_runner_reports_error_and_success():
         raise RuntimeError("nope")
     bad.start(boom)
     assert bad.done.wait(2) and "nope" in bad.status
+
+    noted = SyncRunner()
+    assert noted.start(lambda: "3 older message(s)", status="loading...")
+    assert noted.status in ("loading...", "3 older message(s)")
+    assert noted.done.wait(2) and noted.status == "3 older message(s)"
 
     gate = threading.Event()
     slow = SyncRunner()

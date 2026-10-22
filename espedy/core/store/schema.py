@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Archive schema, version 2."""
+"""Archive schema, version 3."""
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 APPLICATION_ID = 0x45535044  # "ESPD"
 
 TABLES = """
@@ -26,6 +26,7 @@ CREATE TABLE folder (
     remote_name   TEXT,
     uidvalidity   INTEGER,
     highestmodseq INTEGER,
+    fetch_floor   INTEGER,                    -- UIDs below not downloaded yet
     UNIQUE (account_id, parent_id, name)
 );
 
@@ -92,6 +93,7 @@ CREATE TABLE outbox (
 # Upgrade steps: MIGRATIONS[v] turns a version v archive into version v + 1.
 MIGRATIONS = {
     1: "ALTER TABLE outbox ADD COLUMN send_after INTEGER NOT NULL DEFAULT 0;",
+    2: "ALTER TABLE folder ADD COLUMN fetch_floor INTEGER;",
 }
 
 # Derived data: dropped and rebuilt by Archive.reindex(); optional because the

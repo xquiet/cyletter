@@ -120,8 +120,10 @@ def test_version_1_archive_is_upgraded_and_newer_refused(tmp_path):
     path = tmp_path / "old.espedy"
     a = Archive.create(path, "pw")
     acc = a.add_account("home", "imap")
-    # turn it into what espedy 1 wrote: no send_after column
+    # turn it into what espedy 1 wrote: no send_after, no fetch_floor
     a._conn.execute("ALTER TABLE outbox DROP COLUMN send_after")
+    a._conn.execute("ALTER TABLE folder DROP COLUMN fetch_floor")
+    fid = a.add_folder(acc, "INBOX", remote_name="INBOX")
     a._conn.execute("INSERT INTO outbox(account_id, mail_from, rcpts, raw, state, "
                     "created) VALUES (?, 'a@x.org', '[\"b@x.org\"]', x'00', "
                     "'queued', 7)", (acc,))
@@ -132,6 +134,7 @@ def test_version_1_archive_is_upgraded_and_newer_refused(tmp_path):
     with Archive.open(path, "pw") as b:
         (item,) = b.outbox_items()
         assert item["send_after"] == 0                  # old mail: due at once
+        assert b.folder_floor(fid) is None              # mirrored in full
         assert b.meta("format_version") == str(schema.SCHEMA_VERSION)
         assert b._conn.execute("PRAGMA user_version").fetchone()[0] == \
             schema.SCHEMA_VERSION

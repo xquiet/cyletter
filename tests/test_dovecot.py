@@ -122,7 +122,7 @@ def test_initial_sync_roundtrip_and_special_folders(dovecot, tmp_path):
         arch = Archive.create(tmp_path / "a.espedy", "pw")
         acc = arch.add_account("dv", "imap")
         c = await login(dovecot)
-        report = await sync_account(arch, acc, c, batch=7)
+        report = await sync_account(arch, acc, c, batch=7, window=None)
         assert report["INBOX"].added == 30
         fid = arch.folder_by_remote(acc, "INBOX")
         stored = {r[0]: arch.raw_message(r[0]) for r in arch.list_messages(fid)}

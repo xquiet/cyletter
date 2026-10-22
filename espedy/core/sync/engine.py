@@ -9,6 +9,11 @@ interrupted run is repeated from the old state; every step is idempotent.
 
 A UIDVALIDITY change discards the cached copies of that folder and downloads
 it again (the server is the source of truth for mirrored folders).
+
+A folder filled from empty gets only its newest WINDOW messages; the UID of
+the oldest one is kept as the folder's fetch floor and later runs download
+nothing below it. ``fetch_older`` moves the floor down on request. A floor
+of None means nothing older is left out.
 """
 
 from dataclasses import dataclass
@@ -21,6 +26,7 @@ SPECIAL_USE = {
     "\\flagged": "flagged",
 }
 BATCH = 20
+WINDOW = 25
 
 
 @dataclass
@@ -79,7 +85,7 @@ class SyncReport(dict):
 
 
 async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
-                       push=True):
+                       push=True, window=WINDOW):
     """Push queued changes, then pull every selectable folder."""
     results = SyncReport()
     if push:
@@ -95,14 +101,17 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
             continue
         fid = _ensure_folder(archive, account_id, info)
         results[info.name] = await sync_folder(
-            archive, fid, client, info.name, batch=batch)
+            archive, fid, client, info.name, batch=batch, window=window)
     return results
 
 
-async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
+async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
+                      window=WINDOW):
+    """*window*: how many messages a folder filled from empty gets (None: all)."""
     res = FolderResult(name)
     saved_uv, saved_ms = archive.folder_sync_state(folder_id)
     local = archive.local_messages(folder_id)
+    floor = archive.folder_floor(folder_id)
     caps = client.capabilities
     use_qresync = ("QRESYNC" in caps and saved_uv is not None
                    and saved_ms is not None and local is not None)
@@ -119,13 +128,14 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
     if saved_uv is not None and sel.uidvalidity != saved_uv:
         archive.clear_folder(folder_id)
         archive.set_folder_sync_state(folder_id, sel.uidvalidity, None)
-        local, saved_ms, use_qresync = {}, None, False
+        local, saved_ms, use_qresync, floor = {}, None, False, None
         res.reset = True
         if sel.changed or sel.vanished:     # resync data refers to old state
             sel = await client.select(name)
 
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
     new_uids: set[int] = set()
+    server_uids = None              # the full listing, when this path has one
 
     if use_qresync:
         gone = [u for u in sel.vanished if u in local]
@@ -140,7 +150,8 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
     elif sel.exists and not local:
         # Nothing cached yet (first sync or after a reset): one listing is
         # enough, flags arrive together with each message body.
-        new_uids = set(await client.uid_search("ALL"))
+        server_uids = set(await client.uid_search("ALL"))
+        new_uids = set(server_uids)
     elif sel.exists:
         server_uids = set(await client.uid_search("ALL"))
         gone = [u for u in local if u not in server_uids]
@@ -151,7 +162,8 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
         items = "FLAGS MODSEQ" if track_modseq else "FLAGS"
         since = saved_ms if (track_modseq and saved_ms is not None
                              and not res.reset) else None
-        flags_now = await client.uid_fetch("1:*", items, changed_since=since)
+        flags_now = await client.uid_fetch("%d:*" % (floor or 1), items,
+                                           changed_since=since)
         for uid, d in flags_now.items():
             if uid in local:
                 res.flags_changed += _apply_flags(archive, folder_id, uid, d, local)
@@ -160,6 +172,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
         archive.delete_by_uids(folder_id, list(local))
         res.removed += len(local)
         local = {}
+        server_uids = set()
 
     # Anything above our highest known UID is new, whatever the path found.
     top = max(local, default=0)
@@ -168,10 +181,59 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
         new_uids |= {u for u in tail if u > top}
     new_uids -= set(local)
 
+    old_floor = floor
+    if not local and floor is None and window and len(new_uids) > window:
+        floor = sorted(new_uids)[-window]
+    if floor is not None and server_uids is not None \
+            and not any(u < floor for u in server_uids):
+        floor = None                    # nothing older left on the server
+    if floor is not None:
+        new_uids = {u for u in new_uids if u >= floor}
+    if floor != old_floor:              # before downloading: a rerun keeps it
+        archive.set_folder_floor(folder_id, floor)
+
+    res.added += await _download(archive, folder_id, client, sorted(new_uids),
+                                 batch, track_modseq)
+
+    archive.set_folder_sync_state(
+        folder_id, sel.uidvalidity,
+        sel.highestmodseq if track_modseq else None)
+    return res
+
+
+async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
+                      batch=BATCH):
+    """Download up to *count* (None: all) messages below the fetch floor.
+
+    Returns a FolderResult; ``skipped`` when the folder's UIDVALIDITY changed
+    on the server, which only a full sync_folder can sort out.
+    """
+    res = FolderResult(name)
+    floor = archive.folder_floor(folder_id)
+    saved_uv, _ = archive.folder_sync_state(folder_id)
+    if floor is None:
+        return res
+    sel = await client.select(name)
+    if sel.uidvalidity != saved_uv:
+        res.skipped = True
+        return res
+    local = archive.local_messages(folder_id)
+    older = sorted(u for u in await client.uid_search("ALL")
+                   if u < floor and u not in local)
+    todo = older if count is None else older[-count:]
+    new_floor = todo[0] if todo and len(todo) < len(older) else None
+    archive.set_folder_floor(folder_id, new_floor)
+    track_modseq = sel.highestmodseq is not None and not sel.nomodseq
+    res.added = await _download(archive, folder_id, client, todo, batch,
+                                track_modseq)
+    return res
+
+
+async def _download(archive, folder_id, client, uids, batch, track_modseq) -> int:
     fetch_items = "UID FLAGS BODY.PEEK[]" + (" MODSEQ" if track_modseq else "")
-    todo = sorted(new_uids)
-    for i in range(0, len(todo), batch):
-        chunk = todo[i:i + batch]
+    added = 0
+    for i in range(0, len(uids), batch):
+        chunk = uids[i:i + batch]
         got = await client.uid_fetch(",".join(map(str, chunk)), fetch_items)
         with archive.transaction():
             for uid in chunk:
@@ -181,12 +243,8 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH):
                 archive.add_message(folder_id, d["BODY[]"], uid=uid,
                                     flags=_flags(d.get("FLAGS")),
                                     modseq=_modseq(d))
-                res.added += 1
-
-    archive.set_folder_sync_state(
-        folder_id, sel.uidvalidity,
-        sel.highestmodseq if track_modseq else None)
-    return res
+                added += 1
+    return added
 
 
 def _apply_flags(archive, folder_id, uid, d, local) -> int:

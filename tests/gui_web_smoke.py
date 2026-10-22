@@ -217,6 +217,27 @@ def main():
     check("accounts kept with preferences",
           [a.name for a in load_accounts(app.paths.config_file)] == ["home"])
 
+    # older mail left on the server: the button under the list fetches it
+    win.show_folder(inbox)
+    check("no older button without older mail", not win.btn_older.isEnabled())
+    arch.set_folder_floor(inbox, 1)
+    win.show_folder(inbox)
+    check("older button enabled", win.btn_older.isEnabled()
+          and "older ones still on the server" in win.status.text())
+    check("older button served", "der messages" in get(base + "/")[2])
+    asked = []
+    win._older_fn = lambda fid: asked.append(fid) or "2 older message(s) downloaded"
+    win.handle(type("E", (), {
+        "eventType": lambda s: win.yui.YEventType.WidgetEvent,
+        "widget": lambda s: win.btn_older})())
+    win.runner._thread.join(5)
+    check("older fetch runs for the folder shown", asked == [inbox]
+          and not win.btn_older.isEnabled())
+    arch.set_folder_floor(inbox, None)  # what the download did
+    win.handle(tick)
+    check("older fetch reported", "2 older message(s)" in win.status.text()
+          and not win.btn_older.isEnabled(), win.status.text())
+
     # the dialogs build on this backend (closed straight away)
     real_popup = win.factory.createPopupDialog
     built = []

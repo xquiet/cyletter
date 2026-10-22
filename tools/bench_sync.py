@@ -83,7 +83,7 @@ async def main(count, keep):
 
         c = await connect()
         t = time.time()
-        rep = await sync_account(arch, acc, c, only={"INBOX"})
+        rep = await sync_account(arch, acc, c, only={"INBOX"}, window=None)
         phase("first sync", t, "added %d" % rep["INBOX"].added)
         await c.close()
         print("archive size %.0f MB (%.1f%% of raw)" % (
@@ -91,7 +91,7 @@ async def main(count, keep):
 
         c = await connect()
         t = time.time()
-        rep = await sync_account(arch, acc, c, only={"INBOX"})
+        rep = await sync_account(arch, acc, c, only={"INBOX"}, window=None)
         phase("resync, nothing changed", t, "added %d" % rep["INBOX"].added)
 
         raw = dv.raw()
@@ -102,7 +102,7 @@ async def main(count, keep):
         raw.noop()
         raw.logout()
         t = time.time()
-        rep = await sync_account(arch, acc, c, only={"INBOX"})
+        rep = await sync_account(arch, acc, c, only={"INBOX"}, window=None)
         phase("resync, 200 flags + 200 new", t,
               "added %d, flags %d" % (rep["INBOX"].added, rep["INBOX"].flags_changed))
         await c.close()

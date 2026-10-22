@@ -247,6 +247,16 @@ class Archive:
                 "UPDATE folder SET uidvalidity = ?, highestmodseq = ? "
                 "WHERE id = ?", (uidvalidity, highestmodseq, folder_id))
 
+    def folder_floor(self, folder_id):
+        """Lowest UID downloaded when older server mail was left out, else None."""
+        return self._conn.execute(
+            "SELECT fetch_floor FROM folder WHERE id = ?", (folder_id,)).fetchone()[0]
+
+    def set_folder_floor(self, folder_id, uid):
+        with self.transaction():
+            self._conn.execute("UPDATE folder SET fetch_floor = ? WHERE id = ?",
+                               (uid, folder_id))
+
     def accounts(self):
         return self._conn.execute(
             "SELECT id, name, kind FROM account ORDER BY id").fetchall()
@@ -493,6 +503,8 @@ class Archive:
                     "(SELECT id FROM message WHERE folder_id = ?)", (folder_id,))
             self._conn.execute(
                 "DELETE FROM message WHERE folder_id = ?", (folder_id,))
+            self._conn.execute(
+                "UPDATE folder SET fetch_floor = NULL WHERE id = ?", (folder_id,))
 
     # -- search ------------------------------------------------------------
 

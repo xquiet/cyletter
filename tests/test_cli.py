@@ -127,6 +127,39 @@ def test_end_to_end(tmp_path, env, monkeypatch, capsys):
     assert b"wumpus" not in blob and b"SQLite" not in blob
 
 
+def test_first_sync_takes_the_newest_then_older_on_request(tmp_path, env,
+                                                           monkeypatch):
+    run, lines, _home = env
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        for n in range(cli.WINDOW + 3):
+            server.deliver("INBOX", MAIL.replace(b"<1@", b"<%d@" % n))
+        assert run("init", secrets=secrets) == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1",
+                   "--port", str(server.srv.port), "--user", "ada",
+                   secrets=secrets) == 0
+        lines.clear()
+        assert run("sync", secrets=secrets) == 0
+        assert any("INBOX" in l and "+%d " % cli.WINDOW in l for l in lines)
+        lines.clear()
+        assert run("list", "INBOX", secrets=secrets) == 0
+        assert "espedy older INBOX" in lines[-1]
+        lines.clear()
+        assert run("older", "INBOX", "-n", "2", secrets=secrets) == 0
+        assert "2 older message(s); more on the server" in lines[-1]
+        lines.clear()
+        assert run("older", "INBOX", "--all", secrets=secrets) == 0
+        assert lines[-1].strip() == "1 older message(s)"
+        lines.clear()
+        assert run("older", "INBOX", secrets=secrets) == 0
+        assert "no older messages" in lines[-1]
+        lines.clear()
+        assert run("list", "INBOX", secrets=secrets) == 0
+        assert len(lines) == cli.WINDOW + 3
+        assert run("older", "INBOX", "-n", "0", secrets=secrets) == 1
+
+
 def test_errors_return_nonzero(tmp_path, env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()

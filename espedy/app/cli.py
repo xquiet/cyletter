@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Headless command-line front end: init, account, sync, folders, list, show, search."""
+"""Headless command-line front end: init, account, sync, older, folders, list, show, search."""
 
 import argparse
 import asyncio
@@ -14,13 +14,13 @@ from email import policy
 from email.parser import BytesParser
 
 from espedy.core.oauth import OAuthError
-from espedy.core.imap import ImapClient, ImapCommandError, ImapError
+from espedy.core.imap import ImapClient, ImapCommandError, ImapError, utf7
 from espedy.core.textsafe import strip_controls
 from espedy.core.store import Archive, ArchiveError, WrongPassphrase
 from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
                               make_reply, render_message)
 from espedy.core.smtp import SmtpError, SmtpSender, describe_wait, send_outbox
-from espedy.core.sync import ActionError, actions, sync_account
+from espedy.core.sync import WINDOW, ActionError, actions, fetch_older, sync_account
 
 from .config import (AccountConfig, ConfigError, Paths, check_delay, load_accounts,
                      load_preferences, save_accounts, save_preferences)
@@ -185,14 +185,8 @@ class App:
         if acc_id is None:
             acc_id = arch.add_account(acc.name, "imap")
         await self._send_one(arch, acc, acc_id)
-        client = ImapClient(acc.host, acc.port, security=acc.security,
-                            allow_insecure=acc.allow_insecure,
-                            ssl_context=self._ssl_context(acc))
-        self.out("[%s] connecting to %s:%d (%s)" % (acc.name, acc.host, acc.port,
-                                                    acc.security))
-        await client.connect()
+        client = await self._imap(acc)
         try:
-            await self._login(client, acc)
             results = await sync_account(arch, acc_id, client)
         finally:
             await client.logout()
@@ -204,6 +198,53 @@ class App:
             self.out("  %-30s +%d -%d ~%d%s" % (
                 name, r.added, r.removed, r.flags_changed,
                 "  (reset)" if r.reset else ""))
+
+    async def _imap(self, acc):
+        """A connected, logged-in ImapClient for *acc*."""
+        client = ImapClient(acc.host, acc.port, security=acc.security,
+                            allow_insecure=acc.allow_insecure,
+                            ssl_context=self._ssl_context(acc))
+        self.out("[%s] connecting to %s:%d (%s)" % (acc.name, acc.host, acc.port,
+                                                    acc.security))
+        await client.connect()
+        try:
+            await self._login(client, acc)
+        except BaseException:
+            await client.close()
+            raise
+        return client
+
+    async def fetch_older(self, ref, count=WINDOW):
+        """Download up to *count* (None: all) older messages of one folder;
+        returns how many arrived."""
+        with self.open_archive() as arch:
+            fid = self._resolve_folder(arch, str(ref))
+            info = arch.folder_info(fid)
+            if info["kind"] != "imap" or not info["remote_name"]:
+                raise CliError("%s is a local folder" % ref)
+            if arch.folder_floor(fid) is None:
+                self.out("  no older messages on the server")
+                return 0
+            account = next(n for a, n, _k in arch.accounts()
+                           if a == info["account_id"])
+            acc = next((a for a in load_accounts(self.paths.config_file)
+                        if a.name == account), None)
+            if acc is None:
+                raise CliError("unknown account: %s" % account)
+            client = await self._imap(acc)
+            try:
+                res = await fetch_older(arch, fid, client,
+                                        utf7.decode(info["remote_name"]),
+                                        count=count)
+            finally:
+                await client.logout()
+            if res.skipped:
+                raise CliError("folder changed on the server; run 'espedy sync' "
+                               "first")
+            self.out("  %d older message(s)%s" % (
+                res.added, "; more on the server" if arch.folder_floor(fid)
+                else ""))
+            return res.added
 
     def _sender(self, acc):
         if not acc.can_send:
@@ -269,6 +310,9 @@ class App:
                 mark = "N" if "\\Seen" not in flags.split() else " "
                 self.out("%6d %s%s %s  %-25.25s  %s" % (
                     mid, mark, "@" if att else " ", when, sender, subject))
+            if arch.folder_floor(fid) is not None:
+                self.out("(older messages are still on the server: "
+                         "espedy older %s)" % ref)
 
     def show(self, message_id):
         with self.open_archive() as arch:
@@ -467,6 +511,12 @@ def build_parser():
     ra.add_argument("name")
     s = sub.add_parser("sync", help="download mail")
     s.add_argument("accounts", nargs="*")
+    o = sub.add_parser("older", help="download older messages of a folder "
+                       "(a first sync takes only the newest %d)" % WINDOW)
+    o.add_argument("folder", help="folder id or path, e.g. INBOX")
+    o.add_argument("-n", "--count", type=int, default=WINDOW,
+                   help="how many (default %d)" % WINDOW)
+    o.add_argument("--all", action="store_true", help="everything left")
     sub.add_parser("gui", help="open the graphical client (python-manatools)")
     sub.add_parser("folders", help="list folders with message counts")
     l = sub.add_parser("list", help="list messages in a folder")
@@ -580,6 +630,11 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
                 app.account_list()
         elif args.cmd == "sync":
             asyncio.run(app.sync(args.accounts))
+        elif args.cmd == "older":
+            if args.count < 1:
+                raise CliError("--count must be at least 1")
+            asyncio.run(app.fetch_older(args.folder,
+                                        None if args.all else args.count))
         elif args.cmd == "gui":
             from .gui import run_gui
             run_gui(app)

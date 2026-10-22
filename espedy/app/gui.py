@@ -13,6 +13,7 @@ import webbrowser
 
 from espedy.core.mime import ComposeError, TempFiles, is_risky, safe_name, save_to
 from espedy.core.smtp import describe_wait
+from espedy.core.sync import WINDOW
 from espedy.core.textsafe import safe_label
 from espedy.core.urls import describe_link
 
@@ -30,7 +31,7 @@ def _import_aui():
 
 class MainWindow:
     def __init__(self, app: App, passphrase: str, archive, vm=None,
-                 sync_fn=None, auto_sync=True):
+                 sync_fn=None, auto_sync=True, older_fn=None):
         YUI, YUI_ui, yui = _import_aui()
         self.yui = yui
         self.app = app
@@ -38,6 +39,7 @@ class MainWindow:
         self.vm = vm or MailViewModel(archive)
         self.runner = SyncRunner()
         self._sync_fn = sync_fn or self._default_sync
+        self._older_fn = older_fn or self._default_older
         self.auto_sync = auto_sync
         self.sync_requested = False
         self.sync_started = 0.0         # held mail due after this still needs a sync
@@ -97,6 +99,11 @@ class MainWindow:
         header.addColumn("Subject")
         self.table = f.createTable(top, header, False)
         self.table.setNotify(True)
+        more = f.createHBox(top)
+        self.btn_older = f.createPushButton(
+            more, "Load %d o&lder messages" % WINDOW)
+        self.btn_older.setEnabled(False)
+        f.createHStretch(more)
 
         bottom = f.createVBox(right)
         opts = f.createHBox(bottom)
@@ -130,10 +137,13 @@ class MainWindow:
     def reload_tree(self):
         from manatools.aui.yui_common import YTreeItem
         self.tree.deleteAllItems()
+        self.tree_items = {}
 
         def add(node, parent):
             item = YTreeItem(node.label, parent=parent, is_open=True)
             item.setData(node.folder_id)
+            if node.folder_id is not None:
+                self.tree_items[node.folder_id] = item
             for child in node.children:
                 add(child, item)
             return item
@@ -160,8 +170,11 @@ class MainWindow:
                 if item.data() == keep_message:
                     self.table.selectItem(item)
                     break
-        self.set_status("%d message(s)%s" % (
-            len(rows), " (latest %d shown)" % len(rows) if truncated else ""))
+        older = self.vm.has_older(folder_id)
+        self.btn_older.setEnabled(older)
+        self.set_status("%d message(s)%s%s" % (
+            len(rows), " (latest %d shown)" % len(rows) if truncated else "",
+            "; older ones still on the server" if older else ""))
         if keep_message is None:
             self.clear_reader()
 
@@ -472,6 +485,26 @@ class MainWindow:
         finally:
             self.sync_log = log
 
+    def _default_older(self, folder_id):
+        log = []
+        try:
+            n = asyncio.run(self._quiet_app(log).fetch_older(folder_id))
+        finally:
+            self.sync_log = log
+        return "%d older message(s) downloaded" % n
+
+    def load_older(self):
+        """Download the next WINDOW older messages of the folder shown."""
+        fid = self.current_folder
+        if fid is None or not self.vm.has_older(fid):
+            return
+        if not self.runner.start(lambda: self._older_fn(fid),
+                                 status="downloading older messages..."):
+            self.set_status("a sync is running; try again when it finishes")
+            return
+        self.btn_older.setEnabled(False)
+        self.set_status(self.runner.status)
+
     def after_change(self, text):
         """A local action was queued: refresh the list and ask for a sync."""
         if self.current_folder is not None:
@@ -747,11 +780,16 @@ class MainWindow:
             if problems:
                 note += "; %d problem(s), see File > Sync report" % len(problems)
             outbox = self.vm.outbox_summary()
-            self.set_status(note + ("; outbox: " + outbox if outbox else ""))
             self.schedule_send()
             self.reload_tree()
-            if self.current_folder is not None:
-                self.show_folder(self.current_folder)
+            fid = self.current_folder
+            if fid is None:                     # first sync: open the inbox
+                fid = self.vm.default_folder()
+            if fid in self.tree_items:
+                self.tree.selectItem(self.tree_items[fid])
+            if fid is not None:
+                self.show_folder(fid)
+            self.set_status(note + ("; outbox: " + outbox if outbox else ""))
 
     # -- event loop --------------------------------------------------------
 
@@ -818,6 +856,8 @@ class MainWindow:
                     allow = self.view.allowRemote()
                     self.view.setHtml(self.vm.body_for_view(self.current_rendered))
                     self.view.setAllowRemote(allow)
+            elif w == self.btn_older:
+                self.load_older()
             elif w == self.btn_att_save:
                 self.save_attachment()
             elif w == self.btn_att_open:

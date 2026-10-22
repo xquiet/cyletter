@@ -5,7 +5,7 @@ import pytest
 
 from espedy.core.imap import ImapClient
 from espedy.core.store import Archive, kdf
-from espedy.core.sync import sync_account, sync_folder
+from espedy.core.sync import fetch_older, sync_account, sync_folder
 from tests.fakeimap import FakeImapServer
 
 
@@ -187,4 +187,100 @@ async def test_first_sync_skips_flag_listing_passes(srv, arch, acc, connect):
     first = [l for l in srv.log if "FETCH" in l or "SEARCH" in l]
     assert not any("1:* (FLAGS" in l for l in first), first      # no listing pass
     assert sum("BODY.PEEK[]" in l for l in first) == 1
+    await c.close()
+
+
+@scenario
+async def test_first_sync_takes_newest_window_then_older_on_request(
+        srv, arch, acc, connect):
+    for n in range(1, 11):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    res = (await sync_account(arch, acc, c, window=4))["INBOX"]
+    fid = arch.folder_by_remote(acc, "INBOX")
+    assert res.added == 4
+    assert sorted(arch.local_messages(fid)) == [7, 8, 9, 10]
+    assert arch.folder_floor(fid) == 7
+    await c.close()
+
+    # later syncs keep the window: new mail comes in, older stays out
+    srv.deliver("INBOX", mail(11))
+    c = await connect()
+    res = (await sync_account(arch, acc, c, window=4))["INBOX"]
+    assert res.added == 1 and len(arch.list_messages(fid)) == 5
+    assert arch.folder_floor(fid) == 7
+
+    res = await fetch_older(arch, fid, c, "INBOX", count=4)
+    assert res.added == 4 and arch.folder_floor(fid) == 3
+    res = await fetch_older(arch, fid, c, "INBOX", count=4)
+    assert res.added == 2 and arch.folder_floor(fid) is None   # all there
+    assert sorted(arch.local_messages(fid)) == list(range(1, 12))
+    res = await fetch_older(arch, fid, c, "INBOX", count=4)
+    assert res.added == 0
+    again = (await sync_account(arch, acc, c, window=4))["INBOX"]
+    assert (again.added, again.removed, again.flags_changed) == (0, 0, 0)
+    await c.close()
+
+
+@scenario
+async def test_floor_clears_when_older_mail_is_expunged(srv, arch, acc, connect):
+    for n in range(1, 6):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, window=3)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    assert arch.folder_floor(fid) == 3
+    box = srv.boxes["INBOX"]
+    for _ in range(2):
+        gone = box.msgs.pop(0)
+        box.modseq += 1
+        box.expunged.append((gone.uid, box.modseq))
+    res = await fetch_older(arch, fid, c, "INBOX")
+    assert res.added == 0 and arch.folder_floor(fid) is None
+    await c.close()
+
+
+@scenario
+async def test_interrupted_window_sync_keeps_the_floor(srv, arch, acc, connect):
+    for n in range(1, 9):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    fid = None
+    for info in await c.list_folders():
+        from espedy.core.sync.engine import _ensure_folder
+        fid = _ensure_folder(arch, acc, info)
+    real = c.uid_fetch
+    calls = {"n": 0}
+
+    async def flaky(*a, **kw):
+        if "BODY.PEEK[]" in a[1]:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise ConnectionError("link dropped")
+        return await real(*a, **kw)
+    c.uid_fetch = flaky
+    with pytest.raises(ConnectionError):
+        await sync_folder(arch, fid, c, "INBOX", batch=2, window=4)
+    await c.close()
+    c = await connect()
+    res = await sync_folder(arch, fid, c, "INBOX", batch=2, window=4)
+    assert res.added == 2                     # the rest of the window only
+    assert sorted(arch.local_messages(fid)) == [5, 6, 7, 8]
+    await c.close()
+
+
+@scenario
+async def test_uidvalidity_change_makes_fetch_older_skip(srv, arch, acc, connect):
+    for n in range(1, 6):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, window=2)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    await c.close()
+    srv.boxes["INBOX"].uidvalidity = 2000
+    c = await connect()
+    res = await fetch_older(arch, fid, c, "INBOX")
+    assert res.skipped and res.added == 0 and arch.folder_floor(fid) == 4
+    res = (await sync_account(arch, acc, c, window=2))["INBOX"]
+    assert res.reset and res.added == 2 and arch.folder_floor(fid) == 4
     await c.close()

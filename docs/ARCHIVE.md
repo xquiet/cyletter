@@ -151,6 +151,11 @@ Schema versions: `PRAGMA user_version` (mirrored in `meta.format_version`).
 `schema.MIGRATIONS`, inside one transaction, and refuses a file newer than the
 running espedy. Version 2 (2026-10-19) adds `outbox.send_after`, the time a
 held ("send later") message may go out; version 1 rows get 0, due at once.
+Version 3 (2026-10-22) adds `folder.fetch_floor`: a folder filled from empty
+gets only its newest 25 messages, and this is the lowest UID downloaded;
+sync never fetches below it, "load older" lowers it. NULL means nothing
+older was left on the server, which is what version 2 folders get (they were
+mirrored in full).
 
 **Finding:** Mageia's `sqlcipher`/`python3-sqlcipher3` is built **without
 FTS3/FTS4/FTS5** (`no such module: fts5`). The store detects this and falls
@@ -162,7 +167,7 @@ needs the Mageia package rebuilt with `-DSQLITE_ENABLE_FTS5`.
 ```
 account(id, name, kind[imap|local], settings_ref)
 folder(id, account_id, parent_id, name, special_use, uidvalidity,
-       highestmodseq, sync_state)
+       highestmodseq, fetch_floor, sync_state)
 message(id, folder_id, uid, rfc822_hash, size, date, subject, from, to,
         msgid, in_reply_to, thread_id, flags, label_id, priority,
         preview, has_attach, raw_blob | blob_ref)

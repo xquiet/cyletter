@@ -88,6 +88,19 @@ class MailViewModel:
                            "\\Flagged" in (flags or "").split())
                 for mid, _uid, date, subject, sender, flags, att in rows], truncated
 
+    def default_folder(self):
+        """The first account's inbox, opened when nothing is shown yet."""
+        for aid, _name, _kind in self.archive.accounts():
+            fid = self.archive.special_folder(aid, "inbox")
+            if fid is not None:
+                return fid
+        return None
+
+    def has_older(self, folder_id) -> bool:
+        """Older mail of this folder is still only on the server."""
+        return folder_id is not None and \
+            self.archive.folder_floor(folder_id) is not None
+
     def open_message(self, message_id, mark_read=False) -> RenderedMessage:
         rendered = render_message(self.archive.raw_message(message_id))
         if mark_read:
@@ -245,7 +258,9 @@ def _human(n):
 
 
 class SyncRunner:
-    """Run an arbitrary sync callable on a worker thread; poll from the UI."""
+    """Run an arbitrary sync callable on a worker thread; poll from the UI.
+
+    A callable that returns a string sets the final status line with it."""
 
     def __init__(self):
         self._thread = None
@@ -257,17 +272,17 @@ class SyncRunner:
     def running(self):
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, fn):
+    def start(self, fn, status="syncing..."):
         if self.running:
             return False
         self.done.clear()
         self.error = None
-        self.status = "syncing..."
+        self.status = status
 
         def work():
             try:
-                fn()
-                self.status = "sync finished"
+                note = fn()
+                self.status = note if isinstance(note, str) else "sync finished"
             except Exception as exc:    # shown in the status line
                 self.error = exc
                 self.status = "sync failed: %s" % exc
