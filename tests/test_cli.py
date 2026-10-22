@@ -6,7 +6,7 @@ import pytest
 
 from espedy.app import cli
 from espedy.app.config import AccountConfig, ConfigError, Paths, dumps, load_accounts
-from espedy.app.secrets import MemoryStore
+from espedy.app.secrets import KeyringStore, MemoryStore, SecretError
 from espedy.core.store import kdf
 from tests.fakeimap import FakeImapServer, make_tls_contexts
 from tests.fakesmtp import FakeSmtpServer
@@ -304,3 +304,50 @@ def test_wrong_password_is_never_printed(tmp_path, env, monkeypatch, capsys):
     seen = capsys.readouterr()
     assert "hunter2" not in seen.out + seen.err + "\n".join(lines)
     assert "hunter2" not in (home / "config.toml").read_text()
+
+
+class FakeBackend:
+    def __init__(self, broken=False):
+        self.broken, self.d = broken, {}
+
+    def _check(self):
+        if self.broken:
+            raise RuntimeError("No such object path '/modules/kwalletd'")
+
+    def get_password(self, service, key):
+        self._check()
+        return self.d.get((service, key))
+
+    def set_password(self, service, key, value):
+        self._check()
+        self.d[(service, key)] = value
+
+    def delete_password(self, service, key):
+        self._check()
+        del self.d[(service, key)]
+
+
+class FakeChain:
+    def __init__(self, *backends):
+        self.backends = list(backends)
+
+
+def test_keyring_skips_a_broken_backend():
+    # Plasma 6: the legacy KWallet4 backend raises on every call.
+    good, broken = FakeBackend(), FakeBackend(broken=True)
+    store = KeyringStore(FakeChain(broken, good))
+    assert store.get("archive") is None
+    store.set("archive", "pw")
+    assert good.d == {("espedy", "archive"): "pw"}
+    assert store.get("archive") == "pw"
+    store.delete("archive")
+    assert store.get("archive") is None
+
+
+def test_keyring_unavailable_when_every_backend_fails():
+    store = KeyringStore(FakeChain(FakeBackend(broken=True)))
+    with pytest.raises(SecretError):
+        store.get("archive")
+    with pytest.raises(SecretError):
+        store.set("archive", "pw")
+    store.delete("archive")

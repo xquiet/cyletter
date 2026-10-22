@@ -23,24 +23,49 @@ class MemoryStore:
 
 
 class KeyringStore:
-    def __init__(self):
-        import keyring
-        self._kr = keyring
+    """The OS keyring, walked backend by backend.
+
+    keyring's ChainerBackend gives up at the first backend that raises. On
+    Plasma 6 the legacy KWallet4 backend always does (kwalletd6 owns the
+    org.kde.kwalletd bus name but not /modules/kwalletd), so looking up a
+    missing key failed even with working backends ahead of it. Here a broken
+    backend is skipped; the keyring is unavailable only when all of them fail.
+    """
+
+    def __init__(self, keyring=None):
+        if keyring is None:
+            import keyring as keyring_module
+            keyring = keyring_module.get_keyring()
+        self._backends = list(getattr(keyring, "backends", None) or [keyring])
 
     def get(self, key):
-        try:
-            return self._kr.get_password(SERVICE, key)
-        except Exception as exc:  # keyring raises backend-specific errors
-            raise SecretError("keyring unavailable: %s" % exc) from exc
+        error, answered = None, False
+        for backend in self._backends:
+            try:
+                value = backend.get_password(SERVICE, key)
+            except Exception as exc:  # keyring raises backend-specific errors
+                error = exc
+                continue
+            if value is not None:
+                return value
+            answered = True
+        if not answered and error is not None:
+            raise SecretError("keyring unavailable: %s" % error) from error
+        return None
 
     def set(self, key, value):
-        try:
-            self._kr.set_password(SERVICE, key, value)
-        except Exception as exc:
-            raise SecretError("keyring unavailable: %s" % exc) from exc
+        error = None
+        for backend in self._backends:
+            try:
+                backend.set_password(SERVICE, key, value)
+                return
+            except Exception as exc:
+                error = exc
+        raise SecretError("keyring unavailable: %s" % error) from error
 
     def delete(self, key):
-        try:
-            self._kr.delete_password(SERVICE, key)
-        except Exception:
-            pass
+        for backend in self._backends:
+            try:
+                backend.delete_password(SERVICE, key)
+            except Exception:
+                pass
