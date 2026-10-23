@@ -4,7 +4,7 @@ version = "0.0.1"
 description = "A classic, security-oriented IMAP/SMTP mail client with an encrypted local archive"
 license = "GPL-3.0-or-later"
 readme = "README.md"
-authors = ["Matteo Pasotti <matteo.pasotti@gmail.com>"]
+authors = ["Matteo Pasotti <xquiet@coriolite.com>"]
 packages = [{ include = "espedy" }]
 
 [tool.poetry.scripts]

@@ -37,5 +37,6 @@ def test_about_metadata():
     assert meta["application_name"] == "espedy"
     assert meta["version"] == espedy.__version__
     assert meta["license"] == "GPL-3.0-or-later"
+    assert meta["authors"] == "Matteo Pasotti &lt;xquiet@coriolite.com&gt;"
     assert set(meta) == {"application_name", "version", "authors", "description",
                          "license", "credits"}

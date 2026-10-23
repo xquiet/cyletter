@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Help > About, Credits and Manual: the texts, without any toolkit."""
 
+import html
 from importlib import resources
 
 import espedy
@@ -8,7 +9,7 @@ import espedy
 NAME = "espedy"
 DESCRIPTION = ("A classic, security-oriented IMAP/SMTP mail client with an "
                "encrypted local archive.")
-AUTHORS = "Matteo Pasotti"
+AUTHORS = "Matteo Pasotti <xquiet@coriolite.com>"
 LICENSE = "GPL-3.0-or-later"
 
 # Where Help > Manual reads from. Only the copy shipped in the package for now;
@@ -76,7 +77,7 @@ def about_metadata() -> dict:
     return {
         "application_name": NAME,
         "version": version(),
-        "authors": AUTHORS,
+        "authors": html.escape(AUTHORS),        # shown as rich text
         "description": "<p>%s</p>" % DESCRIPTION,
         "license": LICENSE,
         "credits": credits_html(),
