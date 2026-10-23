@@ -151,9 +151,9 @@ escaping formatter, and tracebacks never include local variables.
    escapes must come out as one escaped line.
 5. Preferences field `log_level`, CLI `--log-level`/`-v`, env variables.
 6. GUI: Sync report from the in-memory handler, Open log folder.
-7. Docs: rows in the `docs/SECURITY.md` table (secret redaction, log
-   injection, file permissions), `SPEC.md`, the env variables in
-   `CLAUDE.md`.
+7. Docs: rows in the defences table of `docs/SECURITY_AND_PERFORMANCE.md`
+   (secret redaction, log injection, file permissions), `SPEC.md`, the env
+   variables in `CLAUDE.md`.
 
 Items 1 and 2 are useful on their own and can ship first.
 
