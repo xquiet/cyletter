@@ -99,7 +99,10 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
         from espedy.core.smtp import append_sent_copies
         results.push.sent_copies = await append_sent_copies(
             archive, account_id, client)
-    for info in await client.list_folders():
+    folders = await client.list_folders()
+    # INBOX first: it is what the user looks at while the rest syncs
+    folders.sort(key=lambda f: f.name.upper() != "INBOX")
+    for info in folders:
         if any(a.lower() in ("\\noselect", "\\nonexistent")
                for a in info.attributes):
             continue
@@ -214,8 +217,9 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         log.info("%r: fetch floor %s -> %s", name, old_floor, floor)
         archive.set_folder_floor(folder_id, floor)
 
-    res.added += await _download(archive, folder_id, client, sorted(new_uids),
-                                 batch, track_modseq)
+    res.added += await _download(archive, folder_id, client,
+                                 sorted(new_uids, reverse=True), batch,
+                                 track_modseq)
 
     archive.set_folder_sync_state(
         folder_id, sel.uidvalidity,
@@ -245,10 +249,14 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
         res.skipped = True
         return res
     local = archive.local_messages(folder_id)
-    older = sorted(u for u in await client.uid_search("ALL")
-                   if u < floor and u not in local)
-    todo = older if count is None else older[-count:]
-    new_floor = todo[0] if todo and len(todo) < len(older) else None
+    # Below the newest local UID anything missing is ours to fetch: older mail
+    # under the floor, and gaps an interrupted earlier run left above it.
+    top = max(local, default=floor)
+    older = sorted((u for u in await client.uid_search("ALL")
+                    if u < top and u not in local), reverse=True)
+    todo = older if count is None else older[:count]
+    # never above the old floor: local mail must stay at or above it
+    new_floor = min(todo[-1], floor) if todo and len(todo) < len(older) else None
     archive.set_folder_floor(folder_id, new_floor)
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
     res.added = await _download(archive, folder_id, client, todo, batch,
@@ -259,6 +267,8 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
 
 
 async def _download(archive, folder_id, client, uids, batch, track_modseq) -> int:
+    """Fetch *uids* in that order (callers pass newest first), committing each
+    batch, so the list fills from the top while the rest downloads."""
     fetch_items = "UID FLAGS BODY.PEEK[]" + (" MODSEQ" if track_modseq else "")
     added = 0
     for i in range(0, len(uids), batch):

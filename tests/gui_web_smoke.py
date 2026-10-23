@@ -250,6 +250,36 @@ def main():
     check("older fetch reported", "2 older message(s)" in win.status.text()
           and not win.btn_older.isEnabled(), win.status.text())
 
+    # while a sync runs the list fills as mail lands; a first sync opens the
+    # inbox as soon as it has mail
+    with arch.transaction():
+        arch._conn.execute("UPDATE folder SET special_use = 'inbox' WHERE id = ?",
+                           (inbox,))
+    win.current_folder, win._shown = None, None
+    win.table.deleteAllItems()
+    gate = threading.Event()
+    win._sync_fn = gate.wait
+    win.start_sync()
+    t0 = time.monotonic() + 100
+    # the web table sends rows over the WebSocket and keeps them in _rows
+    # (its itemsCount() reads the base class list, which stays empty)
+    rows = lambda: len(win.table._rows)     # noqa: E731
+    win.refresh_while_syncing(now=t0)
+    shown = rows()
+    check("inbox opened during the first sync", win.current_folder == inbox
+          and shown > 0 and "so far" in win.status.text(), win.status.text())
+    arch.add_message(inbox, MAIL.replace(b"Quarterly", b"Fresh"), uid=77)
+    win.refresh_while_syncing(now=t0 + 0.5)
+    check("live refresh is throttled", rows() == shown)
+    win.refresh_while_syncing(now=t0 + 5)
+    check("new mail shows while syncing", rows() == shown + 1
+          and not win.btn_older.isEnabled())
+    gate.set()
+    win.runner._thread.join(5)
+    win.handle(tick)
+    check("sync end redraws as before", rows() == shown + 1
+          and "sync finished" in win.status.text(), win.status.text())
+
     # the sync report holds what the run logged; warnings count as problems
     import logging
 

@@ -53,6 +53,10 @@ auth disabled). Keep provider quirks in `core/providers/`, never in `imap/`.
   point. Older mail comes 25 at a time on request: the "Load 25 older
   messages" button under the message list, or `espedy older FOLDER [-n N |
   --all]`. Archives from before this keep mirroring their folders in full.
+  Mail is fetched newest first and INBOX is synced before the other
+  folders. While a sync runs the GUI redraws the folder shown (at most every
+  1.5 s) as batches land, and a first sync opens the inbox as soon as it has
+  mail, so the newest messages appear first instead of after the whole run.
 - Delayed sending: a sent message can be held for a while (default 60 s) so
   it can still be cancelled. Profile preference `[preferences]` in
   `config.toml`: `delay_send` (hold every new message, off by default) and

@@ -99,6 +99,10 @@ class MailViewModel:
                 return fid
         return None
 
+    def list_signature(self, folder_id):
+        """Compare two of these to tell whether the list needs redrawing."""
+        return self.archive.folder_signature(folder_id)
+
     def has_older(self, folder_id) -> bool:
         """Older mail of this folder is still only on the server."""
         return folder_id is not None and \

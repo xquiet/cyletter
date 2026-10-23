@@ -284,3 +284,77 @@ async def test_uidvalidity_change_makes_fetch_older_skip(srv, arch, acc, connect
     res = (await sync_account(arch, acc, c, window=2))["INBOX"]
     assert res.reset and res.added == 2 and arch.folder_floor(fid) == 4
     await c.close()
+
+
+def drop_link_on_body_fetch(c, nth):
+    """Make the *nth* body FETCH on client *c* fail like a dropped link."""
+    real = c.uid_fetch
+    calls = {"n": 0}
+
+    async def flaky(*a, **kw):
+        if "BODY.PEEK[]" in a[1]:
+            calls["n"] += 1
+            if calls["n"] == nth:
+                raise ConnectionError("link dropped")
+        return await real(*a, **kw)
+    c.uid_fetch = flaky
+
+
+@scenario
+async def test_inbox_first_and_newest_mail_first(srv, arch, acc, connect):
+    srv.box("Archive")
+    srv.deliver("Archive", mail(99))
+    srv.boxes = {"Archive": srv.boxes["Archive"], "INBOX": srv.boxes["INBOX"]}
+    for n in range(1, 6):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, batch=2)
+    selects = [l.split()[2] for l in srv.log if " SELECT " in l]
+    assert selects[0] == '"INBOX"', selects
+    bodies = [l.split()[3] for l in srv.log
+              if "BODY.PEEK[]" in l and " SELECT " not in l]
+    assert bodies[:3] == ["5,4", "3,2", "1"], bodies
+    await c.close()
+
+
+@scenario
+async def test_interrupted_incremental_sync_fills_the_gaps(srv, arch, acc, connect):
+    srv.deliver("INBOX", mail(1))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    for n in range(2, 8):
+        srv.deliver("INBOX", mail(n))
+    drop_link_on_body_fetch(c, 2)
+    with pytest.raises(ConnectionError):
+        await sync_folder(arch, fid, c, "INBOX", batch=2)
+    assert sorted(arch.local_messages(fid)) == [1, 6, 7]   # newest batch kept
+    await c.close()
+    c = await connect()
+    res = await sync_folder(arch, fid, c, "INBOX", batch=2)
+    assert res.added == 4
+    assert sorted(arch.local_messages(fid)) == list(range(1, 8))
+    await c.close()
+
+
+@scenario
+async def test_interrupted_fetch_older_fills_the_gap_first(srv, arch, acc, connect):
+    for n in range(1, 11):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, window=2)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    assert arch.folder_floor(fid) == 9
+    drop_link_on_body_fetch(c, 2)
+    with pytest.raises(ConnectionError):
+        await fetch_older(arch, fid, c, "INBOX", count=4, batch=2)
+    assert sorted(arch.local_messages(fid)) == [7, 8, 9, 10]
+    assert arch.folder_floor(fid) == 5
+    await c.close()
+    c = await connect()
+    res = await fetch_older(arch, fid, c, "INBOX", count=3)
+    assert res.added == 3 and arch.folder_floor(fid) == 4   # 6, 5, then 4
+    assert sorted(arch.local_messages(fid)) == list(range(4, 11))
+    again = (await sync_account(arch, acc, c, window=2))["INBOX"]
+    assert again.added == 0 and arch.folder_floor(fid) == 4
+    await c.close()

@@ -262,6 +262,12 @@ class Archive:
                 "UPDATE folder SET uidvalidity = ?, highestmodseq = ? "
                 "WHERE id = ?", (uidvalidity, highestmodseq, folder_id))
 
+    def folder_signature(self, folder_id):
+        """``(message count, highest id)``: changes whenever mail is added."""
+        return tuple(self._conn.execute(
+            "SELECT count(*), max(id) FROM message WHERE folder_id = ?",
+            (folder_id,)).fetchone())
+
     def folder_floor(self, folder_id):
         """Lowest UID downloaded when older server mail was left out, else None."""
         return self._conn.execute(

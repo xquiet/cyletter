@@ -44,6 +44,14 @@ def test_messages_newest_first_and_unread(vm):
     assert [r.unread for r in rows] == [True, False]
 
 
+def test_list_signature_changes_when_mail_lands(vm):
+    inbox = vm.ids["inbox"]
+    before = vm.list_signature(inbox)
+    assert before[0] == 2
+    vm.archive.add_message(inbox, mail(9), uid=9)
+    assert vm.list_signature(inbox) != before
+    assert vm.list_signature(vm.ids["proj"])[0] == 1
+
 def test_has_older_follows_the_fetch_floor(vm):
     inbox = vm.ids["inbox"]
     assert not vm.has_older(inbox) and not vm.has_older(None)

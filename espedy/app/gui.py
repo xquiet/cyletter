@@ -26,6 +26,8 @@ from .viewmodel import EventGuard, MailViewModel, SyncRunner
 
 _log = logging.getLogger(__name__)
 
+LIVE_REFRESH = 1.5      # seconds between list redraws while a sync runs
+
 TRACE_WARNING = (
     "The protocol trace is on (ESPEDY_IMAP_TRACE).\n"
     "Every line exchanged with your mail servers goes to the log file.\n"
@@ -64,6 +66,8 @@ class MainWindow:
         self.current_folder = None
         self.current_message = None
         self.current_rendered = None
+        self._shown = None              # (folder id, list signature) on screen
+        self._live_at = 0.0
         self._build()
         self.schedule_send()
 
@@ -166,9 +170,11 @@ class MainWindow:
         for root in self.vm.folder_tree():
             self.tree.addItem(add(root, None))
 
-    def show_folder(self, folder_id, keep_message=None):
+    def show_folder(self, folder_id, keep_message=None, quiet=False):
+        """Fill the list; *quiet* leaves the status line alone."""
         from manatools.aui.yui_common import YTableItem
         self.current_folder = folder_id
+        self._shown = (folder_id, self.vm.list_signature(folder_id))
         rows, truncated = self.vm.messages(folder_id)
         self.table.deleteAllItems()
         items = []
@@ -185,11 +191,12 @@ class MainWindow:
                 if item.data() == keep_message:
                     self.table.selectItem(item)
                     break
-        older = self.vm.has_older(folder_id)
+        older = self.vm.has_older(folder_id) and not self.runner.running
         self.btn_older.setEnabled(older)
-        self.set_status("%d message(s)%s%s" % (
-            len(rows), " (latest %d shown)" % len(rows) if truncated else "",
-            "; older ones still on the server" if older else ""))
+        if not quiet:
+            self.set_status("%d message(s)%s%s" % (
+                len(rows), " (latest %d shown)" % len(rows) if truncated else "",
+                "; older ones still on the server" if older else ""))
         if keep_message is None:
             self.clear_reader()
 
@@ -885,6 +892,33 @@ class MainWindow:
             if fid is not None:
                 self.show_folder(fid)
             self.set_status(note + ("; outbox: " + outbox if outbox else ""))
+        elif self.runner.running:
+            self.refresh_while_syncing()
+
+    def refresh_while_syncing(self, now=None):
+        """Redraw the list as mail lands, so it fills newest first during a
+        sync instead of staying empty until the end. A first sync opens the
+        inbox as soon as it has mail."""
+        now = time.monotonic() if now is None else now
+        if now - self._live_at < LIVE_REFRESH:
+            return
+        self._live_at = now
+        fid = self.current_folder
+        first = fid is None
+        if first:
+            fid = self.vm.default_folder()
+            if fid is None:
+                return
+        sig = self.vm.list_signature(fid)
+        if (fid, sig) == self._shown or (first and not sig[0]):
+            return
+        if first:
+            self.reload_tree()
+            if fid in self.tree_items:
+                self.tree.selectItem(self.tree_items[fid])
+        self.show_folder(fid, keep_message=self.current_message, quiet=True)
+        self.set_status("%s %d message(s) here so far" % (
+            self.runner.status, sig[0]))
 
     # -- event loop --------------------------------------------------------
 
