@@ -157,17 +157,22 @@ escaping formatter, and tracebacks never include local variables.
 
 Items 1 and 2 are useful on their own and can ship first.
 
-## 9. Open questions
+## 9. Decisions and open questions
 
-- Should subjects and addresses ever be logged (DEBUG only, or never)? The
-  plan says never at INFO; DEBUG is undecided.
-- Encrypt the log, or put it inside the archive? Plain text is easier to
-  attach to a bug report; with the rules above it holds hosts, folder names
-  and counts only.
-- Retention: rotation by size only, or also delete files older than N days?
-- journald/syslog handler as an option on Linux?
-- One log per profile (planned) or per account?
-- Windows/FreeBSD paths when those ports arrive (`%LOCALAPPDATA%\espedy\logs`).
+- **DECIDED**: subjects and addresses are never logged, at any level (the
+  login user name, often an address, is the one exception, §4). The log can
+  be attached to a bug report as it is; the mail itself is in the encrypted
+  archive.
+- **DECIDED**: the log stays plain text (0600), not encrypted and not inside
+  the archive. With the rules above it holds hosts, folder names, counts and
+  ids, and it exists before the archive is open.
+- **DECIDED**: retention by size only (1 MB x 5 files).
+- **DECIDED**: no journald/syslog handler: one place to look, and the journal
+  is readable by others and outlives the profile.
+- Open: one log per profile (built) or per account? Records name the account
+  by id, which is enough so far.
+- Open: Windows/FreeBSD paths when those ports arrive
+  (`%LOCALAPPDATA%\espedy\logs`).
 
 ## 10. Implementation notes
 
@@ -209,5 +214,3 @@ in `core` and `app`. Tests: `tests/test_logging.py`, `tests/test_security_log.py
 - Trace: the GUI asks Continue/Quit when it starts with the trace on.
 - Not logged: SMTP queue ids (smtplib's `sendmail` drops the final reply).
   A protocol error keeps at most 200 characters of the last server line.
-- §9 open questions remain open; subjects and addresses are not logged at
-  any level so far.
