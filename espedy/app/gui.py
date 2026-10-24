@@ -7,6 +7,7 @@ is a thin shell over MailViewModel; all decisions live there.
 
 import logging
 import os
+import sys
 import threading
 import time
 import webbrowser
@@ -291,7 +292,7 @@ class MainWindow:
         box = f.createVBox(dlg)
         for line in str(message).split("\n"):
             f.createLabel(box, safe_label(line, 500))
-        field = f.createPasswordField(box, "Passphrase") if password else None
+        field = f.createInputField(box, "Passphrase", password_mode=True) if password else None
         row = f.createHBox(box)
         b_ok = f.createPushButton(row, ok)
         b_cancel = f.createPushButton(row, cancel) if cancel else None
@@ -437,11 +438,12 @@ class MainWindow:
         sign = f.createComboBox(box, "Sign in with")
         sign.addItems([YItem(lbl, selected=(val == form.sign_in))
                        for lbl, val in self.SIGN_IN_LABELS])
-        password = f.createPasswordField(box, "Password")
+        password = f.createInputField(box, "Password", password_mode=True)
         password.setValue(form.password)
         client_id = f.createInputField(box, "OAuth client id (Google/Microsoft)")
         client_id.setValue(form.oauth_client_id)
-        client_secret = f.createPasswordField(box, "OAuth client secret (if any)")
+        client_secret = f.createInputField(box, "OAuth client secret (if any)",
+                                           password_mode=True)
         client_secret.setValue(form.oauth_client_secret)
         imap_host = f.createInputField(box, "IMAP server")
         imap_host.setValue(form.imap_host)
@@ -1029,12 +1031,21 @@ def run_gui(app: App):
     from espedy.core.store import Archive, WrongPassphrase
     if not app.paths.archive.exists():
         raise CliError("no archive; run 'espedy init' first")
-    _, YUI_ui, yui = _import_aui()
+    YUI, YUI_ui, yui = _import_aui()
     _log_startup()
     passphrase = os.environ.get("ESPEDY_PASSPHRASE") or app.secrets.get("archive")
-    if passphrase is None:
-        probe = MainWindowPrompt()
-        passphrase = probe.ask()
+    if passphrase is None and _is_web(YUI):
+        # A web popup with no main dialog runs its own server, and destroying
+        # it tells the browser the application has closed; the main window
+        # then comes up on another port. Ask on the terminal that shows the URL.
+        if not sys.stdin.isatty():
+            raise CliError("no terminal to ask the archive passphrase on; "
+                           "set ESPEDY_PASSPHRASE or store it in the keyring")
+        passphrase = app.prompt("Archive passphrase: ") or None
+        if passphrase is None:
+            return
+    elif passphrase is None:
+        passphrase = MainWindowPrompt().ask()
         if passphrase is None:
             return
     register_secret(passphrase)
@@ -1046,6 +1057,11 @@ def run_gui(app: App):
         MainWindow(app, passphrase, archive).run()
     finally:
         archive.close()
+
+
+def _is_web(YUI):
+    from manatools.aui.yui import Backend
+    return YUI.backend() is Backend.WEB
 
 
 def _log_startup():
@@ -1069,7 +1085,7 @@ class MainWindowPrompt:
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         f.createLabel(box, "Archive passphrase")
-        field = f.createPasswordField(box, "Passphrase")
+        field = f.createInputField(box, "Passphrase", password_mode=True)
         row = f.createHBox(box)
         ok = f.createPushButton(row, "&OK")
         cancel = f.createPushButton(row, "&Cancel")

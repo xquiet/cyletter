@@ -52,3 +52,17 @@ def test_core_never_configures_logging():
     offenders = {str(p.relative_to(CORE)): list(_logging_config_calls(p))
                  for p in CORE.rglob("*.py")}
     assert {k: v for k, v in offenders.items() if v} == {}
+
+
+# Factory methods that some manatools backends lack (the curses factory has
+# no createPasswordField); the GUI uses the portable form instead.
+NOT_PORTABLE = {"createPasswordField": "createInputField(..., password_mode=True)"}
+
+
+def test_gui_uses_only_portable_factory_calls():
+    app = CORE.parent / "app"
+    for path in sorted(app.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(), str(path))):
+            if isinstance(node, ast.Attribute) and node.attr in NOT_PORTABLE:
+                raise AssertionError("%s:%d: %s, use %s" % (
+                    path.name, node.lineno, node.attr, NOT_PORTABLE[node.attr]))
