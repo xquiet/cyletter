@@ -26,3 +26,13 @@ def test_main_window_on_web_backend():
     proc = subprocess.run([sys.executable, str(HERE / "gui_web_smoke.py")],
                           env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(_manatools_path() is None,
+                    reason="python-manatools with YHtmlView not found "
+                           "(set ESPEDY_MANATOOLS_PATH)")
+def test_passphrase_prompt_is_a_modal_in_the_page():
+    env = dict(os.environ, PYTHONPATH=_manatools_path())
+    proc = subprocess.run([sys.executable, str(HERE / "gui_passphrase_smoke.py")],
+                          env=env, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

@@ -7,7 +7,6 @@ is a thin shell over MailViewModel; all decisions live there.
 
 import logging
 import os
-import sys
 import threading
 import time
 import webbrowser
@@ -1031,37 +1030,30 @@ def run_gui(app: App):
     from espedy.core.store import Archive, WrongPassphrase
     if not app.paths.archive.exists():
         raise CliError("no archive; run 'espedy init' first")
-    YUI, YUI_ui, yui = _import_aui()
+    _, YUI_ui, yui = _import_aui()
     _log_startup()
     passphrase = os.environ.get("ESPEDY_PASSPHRASE") or app.secrets.get("archive")
-    if passphrase is None and _is_web(YUI):
-        # A web popup with no main dialog runs its own server, and destroying
-        # it tells the browser the application has closed; the main window
-        # then comes up on another port. Ask on the terminal that shows the URL.
-        if not sys.stdin.isatty():
-            raise CliError("no terminal to ask the archive passphrase on; "
-                           "set ESPEDY_PASSPHRASE or store it in the keyring")
-        passphrase = app.prompt("Archive passphrase: ") or None
-        if passphrase is None:
-            return
-    elif passphrase is None:
-        passphrase = MainWindowPrompt().ask()
-        if passphrase is None:
-            return
-    register_secret(passphrase)
-    try:
-        archive = Archive.open(app.paths.archive, passphrase)
-    except WrongPassphrase:
-        raise CliError("wrong passphrase") from None
+    asked, error = passphrase is None, None
+    while True:
+        if asked:
+            # On the web backend this is a modal in the page, which needs the
+            # process-wide server of the htmlview manatools: an older one shuts
+            # the page down when the popup closes.
+            passphrase = MainWindowPrompt().ask(error)
+            if passphrase is None:
+                return
+        register_secret(passphrase)
+        try:
+            archive = Archive.open(app.paths.archive, passphrase)
+            break
+        except WrongPassphrase:
+            if not asked:
+                raise CliError("wrong passphrase") from None
+            error = "Wrong passphrase, try again."
     try:
         MainWindow(app, passphrase, archive).run()
     finally:
         archive.close()
-
-
-def _is_web(YUI):
-    from manatools.aui.yui import Backend
-    return YUI.backend() is Backend.WEB
 
 
 def _log_startup():
@@ -1079,12 +1071,14 @@ def _log_startup():
 class MainWindowPrompt:
     """Passphrase prompt shown before the main window exists."""
 
-    def ask(self):
+    def ask(self, error=None):
         YUI, YUI_ui, yui = _import_aui()
         f = YUI_ui().widgetFactory()
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         f.createLabel(box, "Archive passphrase")
+        if error:
+            f.createLabel(box, error)
         field = f.createInputField(box, "Passphrase", password_mode=True)
         row = f.createHBox(box)
         ok = f.createPushButton(row, "&OK")
