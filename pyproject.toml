@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "espedy"
-version = "0.0.1"
+version = "0.1.0"
 description = "A classic, security-oriented IMAP/SMTP mail client with an encrypted local archive"
 license = "GPL-3.0-or-later"
 readme = "README.md"
