@@ -69,6 +69,8 @@ def test_list_is_capped(tmp_path, monkeypatch):
                 a.add_message(f, mail(n), uid=n + 1)
         rows, truncated = MailViewModel(a).messages(f)
         assert len(rows) == LIST_LIMIT and truncated
+        newest = a.list_messages(f)[-LIST_LIMIT:][::-1]
+        assert [r.message_id for r in rows] == [r[0] for r in newest]
 
 
 def test_open_message_modes(vm):
@@ -103,6 +105,25 @@ def test_sync_runner_reports_error_and_success():
     assert not slow.start(lambda: None)        # refuses a second concurrent run
     gate.set()
     slow.done.wait(2)
+
+
+def test_sync_runner_queues_progress_for_the_ui():
+    runner = SyncRunner()
+    assert runner.drain() == []
+
+    def work():
+        for n in range(5):
+            runner.notify("mail", n)
+    runner.start(work)
+    assert runner.done.wait(2)
+    assert runner.drain(limit=2) == [("mail", 0), ("mail", 1)]
+    assert runner.drain(limit=None) == [("mail", 2), ("mail", 3), ("mail", 4)]
+    assert runner.drain() == []
+
+
+def test_folder_name(vm):
+    assert vm.folder_name(vm.ids["inbox"]) == "INBOX"
+    assert vm.folder_name(10 ** 6) is None
 
 
 def test_headers_are_escaped_inside_the_view(vm):

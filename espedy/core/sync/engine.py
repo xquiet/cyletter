@@ -14,6 +14,12 @@ A folder filled from empty gets only its newest WINDOW messages; the UID of
 the oldest one is kept as the folder's fetch floor and later runs download
 nothing below it. ``fetch_older`` moves the floor down on request. A floor
 of None means nothing older is left out.
+
+The optional *notify* callable gets ``(kind, folder_id)`` as work lands:
+``"folder"`` when a folder starts, ``"mail"`` after each committed download
+batch, ``"done"`` when a folder finished (removals and flag changes included).
+It runs on the syncing thread, so it must be cheap and thread-safe; an
+exception from it is logged and never stops the sync.
 """
 
 import logging
@@ -41,6 +47,15 @@ class FolderResult:
     flags_changed: int = 0
     reset: bool = False
     skipped: bool = False
+
+
+def _notify(notify, kind, folder_id):
+    if notify is None:
+        return
+    try:
+        notify(kind, folder_id)
+    except Exception:
+        log.exception("sync progress callback failed")
 
 
 def _flags(value) -> str:
@@ -89,7 +104,7 @@ class SyncReport(dict):
 
 
 async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
-                       push=True, window=WINDOW):
+                       push=True, window=WINDOW, notify=None):
     """Push queued changes, then pull every selectable folder."""
     results = SyncReport()
     started = time.monotonic()
@@ -111,18 +126,19 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
         fid = _ensure_folder(archive, account_id, info)
         results[info.name] = await sync_folder(
             archive, fid, client, info.name, batch=batch, window=window,
-            raw_name=info.raw_name)
+            raw_name=info.raw_name, notify=notify)
     log.info("account %d: sync finished, %d folder(s) in %.1f s", account_id,
              len(results), time.monotonic() - started)
     return results
 
 
 async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
-                      window=WINDOW, raw_name=None):
+                      window=WINDOW, raw_name=None, notify=None):
     """*window*: how many messages a folder filled from empty gets (None: all).
     *raw_name*: the name as the server sent it, selected instead of *name*."""
     res = FolderResult(name)
     started = time.monotonic()
+    _notify(notify, "folder", folder_id)
 
     async def select(**kw):
         if raw_name is not None:
@@ -219,18 +235,19 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
 
     res.added += await _download(archive, folder_id, client,
                                  sorted(new_uids, reverse=True), batch,
-                                 track_modseq)
+                                 track_modseq, notify)
 
     archive.set_folder_sync_state(
         folder_id, sel.uidvalidity,
         sel.highestmodseq if track_modseq else None)
     log.info("%r: %s, +%d -%d, %d flag change(s), %.1f s", name, path, res.added,
              res.removed, res.flags_changed, time.monotonic() - started)
+    _notify(notify, "done", folder_id)
     return res
 
 
 async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
-                      batch=BATCH):
+                      batch=BATCH, notify=None):
     """Download up to *count* (None: all) messages below the fetch floor.
 
     The folder is selected by its stored server name; *name* labels the
@@ -259,14 +276,17 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
     new_floor = min(todo[-1], floor) if todo and len(todo) < len(older) else None
     archive.set_folder_floor(folder_id, new_floor)
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
+    _notify(notify, "folder", folder_id)
     res.added = await _download(archive, folder_id, client, todo, batch,
-                                track_modseq)
+                                track_modseq, notify)
     log.info("%r: older mail, %s requested, %d downloaded, fetch floor %s -> %s",
              name, "all" if count is None else count, res.added, floor, new_floor)
+    _notify(notify, "done", folder_id)
     return res
 
 
-async def _download(archive, folder_id, client, uids, batch, track_modseq) -> int:
+async def _download(archive, folder_id, client, uids, batch, track_modseq,
+                    notify=None) -> int:
     """Fetch *uids* in that order (callers pass newest first), committing each
     batch, so the list fills from the top while the rest downloads."""
     fetch_items = "UID FLAGS BODY.PEEK[]" + (" MODSEQ" if track_modseq else "")
@@ -285,6 +305,7 @@ async def _download(archive, folder_id, client, uids, batch, track_modseq) -> in
                                     flags=_flags(d.get("FLAGS")),
                                     modseq=_modseq(d))
                 added += 1
+        _notify(notify, "mail", folder_id)
     return added
 
 

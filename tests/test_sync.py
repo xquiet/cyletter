@@ -358,3 +358,27 @@ async def test_interrupted_fetch_older_fills_the_gap_first(srv, arch, acc, conne
     again = (await sync_account(arch, acc, c, window=2))["INBOX"]
     assert again.added == 0 and arch.folder_floor(fid) == 4
     await c.close()
+
+
+@scenario
+async def test_progress_is_reported_per_folder_and_batch(srv, arch, acc, connect):
+    srv.box("Archive")
+    srv.deliver("Archive", mail(99))
+    for n in range(1, 6):
+        srv.deliver("INBOX", mail(n))
+    seen = []
+    c = await connect()
+    await sync_account(arch, acc, c, batch=2,
+                       notify=lambda kind, fid: seen.append((kind, fid)))
+    inbox = arch.folder_by_remote(acc, "INBOX")
+    archive = arch.folder_by_remote(acc, "Archive")
+    assert seen == [("folder", inbox)] + [("mail", inbox)] * 3 + [
+        ("done", inbox), ("folder", archive), ("mail", archive),
+        ("done", archive)], seen
+
+    def broken(kind, fid):
+        raise RuntimeError("callback bug")
+    srv.deliver("INBOX", mail(6))
+    res = (await sync_account(arch, acc, c, notify=broken))["INBOX"]
+    assert res.added == 1                   # a failing callback never stops sync
+    await c.close()

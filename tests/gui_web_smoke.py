@@ -265,20 +265,55 @@ def main():
     # (its itemsCount() reads the base class list, which stays empty)
     rows = lambda: len(win.table._rows)     # noqa: E731
     win.refresh_while_syncing(now=t0)
+    check("nothing redrawn before the worker reports", win.current_folder is None)
+    win.runner.notify("folder", inbox)      # what the engine reports
+    win.runner.notify("mail", inbox)
+    win.refresh_while_syncing(now=t0)
     shown = rows()
     check("inbox opened during the first sync", win.current_folder == inbox
           and shown > 0 and "so far" in win.status.text(), win.status.text())
     arch.add_message(inbox, MAIL.replace(b"Quarterly", b"Fresh"), uid=77)
+    win.runner.notify("mail", inbox)
     win.refresh_while_syncing(now=t0 + 0.5)
     check("live refresh is throttled", rows() == shown)
+    win._last_input = t0 + 4.5
     win.refresh_while_syncing(now=t0 + 5)
+    check("live refresh waits while the user is active", rows() == shown)
+    win.refresh_while_syncing(now=t0 + 6)
     check("new mail shows while syncing", rows() == shown + 1
           and not win.btn_older.isEnabled())
+    win.refresh_while_syncing(now=t0 + 9)
+    check("no redraw without news from the worker", rows() == shown + 1)
+    win.runner.notify("folder", inbox)
+    win.refresh_while_syncing(now=t0 + 9.1)
+    check("status names the folder being synced",
+          "syncing INBOX" in win.status.text(), win.status.text())
     gate.set()
     win.runner._thread.join(5)
     win.handle(tick)
     check("sync end redraws as before", rows() == shown + 1
           and "sync finished" in win.status.text(), win.status.text())
+
+    # a click the backend dropped: the widget changed, no event came
+    sent = arch.add_folder(acc, "Sent", remote_name="Sent")
+    win.reload_tree()
+    win.tree.selectItem(win.tree_items[inbox])
+    win.show_folder(inbox)
+    win.tree.selectItem(win.tree_items[sent])
+    check("lost folder click not shown yet", win.current_folder == inbox)
+    win.handle(tick)
+    check("tick shows the folder the tree has selected", win.current_folder == sent)
+    win.tree.selectItem(win.tree_items[inbox])
+    win.show_folder(inbox)
+    first = next((i for i in win.table._rows if i.data() == mid), None)
+    if first is not None:
+        win.table.selectItem(first)
+        win.handle(tick)
+        check("tick opens the message the list has selected",
+              win.current_message == mid, win.current_message)
+    else:
+        check("message row present for the selection check", False,
+              [i.data() for i in win.table._rows])
 
     # the sync report holds what the run logged; warnings count as problems
     import logging

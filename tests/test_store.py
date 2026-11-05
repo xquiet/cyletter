@@ -27,6 +27,19 @@ def _populate(a):
     return fol, a.add_message(fol, MAIL, uid=None)
 
 
+def test_list_messages_limit_keeps_the_newest(arch):
+    acc = arch.add_account("local", "local")
+    fol = arch.add_folder(acc, "Inbox")
+    with arch.transaction():
+        ids = [arch.add_message(fol, MAIL.replace(b"Subject:", b"X-N: %d\r\nSubject:"
+                                                  % n), uid=None)
+               for n in range(5)]
+    everything = arch.list_messages(fol)
+    assert [r[0] for r in everything] == ids
+    assert arch.list_messages(fol, limit=2) == everything[-2:]
+    assert arch.list_messages(fol, limit=10) == everything
+
+
 def test_roundtrip_and_ciphertext(tmp_path):
     p = tmp_path / "a.espedy"
     with Archive.create(p, "pw") as a:

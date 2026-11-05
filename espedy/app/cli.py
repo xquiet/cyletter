@@ -187,7 +187,8 @@ class App:
                 a.name, a.username, a.host, a.port, a.security,
                 "  oauth2/" + a.oauth_provider if a.auth == "oauth2" else ""))
 
-    async def sync(self, names=None):
+    async def sync(self, names=None, notify=None):
+        """*notify*: see ``espedy.core.sync.engine`` (the GUI passes one)."""
         accounts = load_accounts(self.paths.config_file)
         if names:
             missing = set(names) - {a.name for a in accounts}
@@ -198,16 +199,16 @@ class App:
             raise CliError("no accounts configured")
         with self.open_archive() as arch:
             for acc in accounts:
-                await self._sync_one(arch, acc)
+                await self._sync_one(arch, acc, notify)
 
-    async def _sync_one(self, arch, acc):
+    async def _sync_one(self, arch, acc, notify=None):
         acc_id = arch.find_account(acc.name)
         if acc_id is None:
             acc_id = arch.add_account(acc.name, "imap")
         await self._send_one(arch, acc, acc_id)
         client = await self._imap(acc)
         try:
-            results = await sync_account(arch, acc_id, client)
+            results = await sync_account(arch, acc_id, client, notify=notify)
         finally:
             await client.logout()
         if results.push is not None and (results.push.done or results.push.dropped):
@@ -234,7 +235,7 @@ class App:
             raise
         return client
 
-    async def fetch_older(self, ref, count=WINDOW):
+    async def fetch_older(self, ref, count=WINDOW, notify=None):
         """Download up to *count* (None: all) older messages of one folder;
         returns how many arrived."""
         with self.open_archive() as arch:
@@ -255,7 +256,7 @@ class App:
             try:
                 res = await fetch_older(arch, fid, client,
                                         utf7.decode(info["remote_name"]),
-                                        count=count)
+                                        count=count, notify=notify)
             finally:
                 await client.logout()
             if res.skipped:

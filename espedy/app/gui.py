@@ -27,6 +27,9 @@ from .viewmodel import EventGuard, MailViewModel, SyncRunner
 _log = logging.getLogger(__name__)
 
 LIVE_REFRESH = 1.5      # seconds between list redraws while a sync runs
+USER_QUIET = 1.0        # live redraws wait this long after the user's last input
+LOOP_IDLE = 500         # ms: event wait when no sync runs
+LOOP_SYNCING = 150      # ms: shorter while syncing, so progress drains promptly
 
 TRACE_WARNING = (
     "The protocol trace is on (ESPEDY_IMAP_TRACE).\n"
@@ -68,6 +71,8 @@ class MainWindow:
         self.current_rendered = None
         self._shown = None              # (folder id, list signature) on screen
         self._live_at = 0.0
+        self._last_input = 0.0          # monotonic time of the last user event
+        self._dirty = set()             # folders the running sync changed
         self._build()
         self.schedule_send()
 
@@ -560,10 +565,11 @@ class MainWindow:
                    opener=self.app.opener)
 
     def _default_sync(self):
-        run_async(self._quiet_app([]).sync())
+        run_async(self._quiet_app([]).sync(notify=self.runner.notify))
 
     def _default_older(self, folder_id):
-        n = run_async(self._quiet_app([]).fetch_older(folder_id))
+        n = run_async(self._quiet_app([]).fetch_older(
+            folder_id, notify=self.runner.notify))
         return "%d older message(s) downloaded" % n
 
     def _reported(self, fn):
@@ -876,6 +882,8 @@ class MainWindow:
     def poll_sync(self):
         if self.runner.done.is_set():
             self.runner.done.clear()
+            self.runner.drain(limit=None)
+            self._dirty.clear()
             problems = logsetup.problems(self.sync_log)
             _log.info("sync finished%s, %d problem(s)",
                       " with an error" if self.runner.error else "", len(problems))
@@ -899,19 +907,38 @@ class MainWindow:
     def refresh_while_syncing(self, now=None):
         """Redraw the list as mail lands, so it fills newest first during a
         sync instead of staying empty until the end. A first sync opens the
-        inbox as soon as it has mail."""
+        inbox as soon as it has mail.
+
+        The worker only queues which folders changed; the list is redrawn
+        when the folder on screen is among them, at most every LIVE_REFRESH
+        seconds, and never within USER_QUIET of the user's last input, so a
+        redraw does not hold up the clicks that follow it."""
         now = time.monotonic() if now is None else now
-        if now - self._live_at < LIVE_REFRESH:
+        syncing = None
+        for kind, fid in self.runner.drain():
+            if kind == "folder":
+                syncing = fid
+            else:
+                self._dirty.add(fid)
+        if syncing is not None:
+            name = self.vm.folder_name(syncing)
+            if name:
+                self.set_status("syncing %s..." % name)
+        if now - self._live_at < LIVE_REFRESH or \
+                now - self._last_input < USER_QUIET:
             return
-        self._live_at = now
         fid = self.current_folder
         first = fid is None
         if first:
             fid = self.vm.default_folder()
             if fid is None:
                 return
+        if fid not in self._dirty:
+            return
+        self._live_at = now
+        self._dirty.discard(fid)
         sig = self.vm.list_signature(fid)
-        if (fid, sig) == self._shown or (first and not sig[0]):
+        if first and not sig[0]:
             return
         if first:
             self.reload_tree()
@@ -921,6 +948,24 @@ class MainWindow:
         self.set_status("%s %d message(s) here so far" % (
             self.runner.status, sig[0]))
 
+    def reconcile_selection(self):
+        """Show what the tree and the list have selected, if it is not what is
+        on screen. Some python-manatools backends drop a click made while the
+        window was busy: the widget changes, the event never arrives. This
+        catches the selection up on the next tick. A lost button or menu
+        click leaves nothing to recover."""
+        sel = self.tree.selectedItem()
+        fid = sel.data() if sel is not None else None
+        if fid is not None and fid != self.current_folder:
+            _log.debug("folder %s selected without an event; showing it", fid)
+            self.show_folder(fid)
+            return
+        sel = self.table.selectedItem()
+        mid = sel.data() if sel is not None else None
+        if mid is not None and mid != self.current_message:
+            _log.debug("message %s selected without an event; showing it", mid)
+            self.show_message(mid)
+
     # -- event loop --------------------------------------------------------
 
     def handle(self, ev):
@@ -929,7 +974,10 @@ class MainWindow:
         et = ev.eventType()
         if et == yui.YEventType.CancelEvent:
             return False
+        if et != yui.YEventType.TimeoutEvent:
+            self._last_input = time.monotonic()
         if et == yui.YEventType.TimeoutEvent:
+            self.reconcile_selection()
             self.poll_sync()
             if (self.auto_sync and self.next_send_at is not None
                     and time.time() >= self.next_send_at and not self.runner.running):
@@ -1018,7 +1066,8 @@ class MainWindow:
             self.act_add_account()
         guard = EventGuard(lambda: self.set_status("internal error, see the log"))
         while True:
-            if not guard(self.handle, self.dlg.waitForEvent(500)):
+            wait = LOOP_SYNCING if self.runner.running else LOOP_IDLE
+            if not guard(self.handle, self.dlg.waitForEvent(wait)):
                 break
         _log.info("main window closed")
         self.dlg.destroy()

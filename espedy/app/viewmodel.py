@@ -3,6 +3,7 @@
 
 import html as _html
 import logging
+import queue
 import threading
 import time
 from email.utils import parseaddr
@@ -16,6 +17,7 @@ from espedy.core.sync import actions
 from espedy.core.textsafe import safe_label, strip_controls
 
 LIST_LIMIT = 2000
+DRAIN_LIMIT = 500        # sync progress events taken per UI tick
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +83,7 @@ class MailViewModel:
 
     def messages(self, folder_id) -> tuple[list[MessageRow], bool]:
         """Newest first; second value tells whether the list was truncated."""
-        rows = self.archive.list_messages(folder_id)
+        rows = self.archive.list_messages(folder_id, limit=LIST_LIMIT + 1)
         truncated = len(rows) > LIST_LIMIT
         rows = rows[-LIST_LIMIT:][::-1]
         return [MessageRow(mid, "\\Seen" not in (flags or "").split(),
@@ -98,6 +100,11 @@ class MailViewModel:
             if fid is not None:
                 return fid
         return None
+
+    def folder_name(self, folder_id):
+        """The folder's own name (untrusted: pass it through safe_label)."""
+        info = self.archive.folder_info(folder_id)
+        return info["name"] if info else None
 
     def list_signature(self, folder_id):
         """Compare two of these to tell whether the list needs redrawing."""
@@ -267,13 +274,32 @@ def _human(n):
 class SyncRunner:
     """Run an arbitrary sync callable on a worker thread; poll from the UI.
 
-    A callable that returns a string sets the final status line with it."""
+    A callable that returns a string sets the final status line with it.
+    The worker reports progress through ``notify`` (the sync engine's
+    callback) into a queue the UI empties with ``drain`` on its own ticks,
+    so the worker never touches widgets and the UI never waits for it."""
 
     def __init__(self):
         self._thread = None
         self.status = ""
         self.error = None
         self.done = threading.Event()
+        self._events = queue.SimpleQueue()
+
+    def notify(self, kind, folder_id):
+        """Called on the worker thread; see ``espedy.core.sync.engine``."""
+        self._events.put((kind, folder_id))
+
+    def drain(self, limit=DRAIN_LIMIT):
+        """Progress events queued so far, oldest first, at most *limit*
+        (None: all of them)."""
+        out = []
+        try:
+            while limit is None or len(out) < limit:
+                out.append(self._events.get_nowait())
+        except queue.Empty:
+            pass
+        return out
 
     @property
     def running(self):

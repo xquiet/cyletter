@@ -335,11 +335,18 @@ class Archive:
                      info.body_text))
         return mid
 
-    def list_messages(self, folder_id):
+    def list_messages(self, folder_id, limit=None):
+        """Oldest first; with *limit*, only the newest *limit* rows."""
+        if limit is None:
+            return self._conn.execute(
+                "SELECT id, uid, date, subject, sender, flags, has_attach "
+                "FROM message WHERE folder_id = ? ORDER BY date, id",
+                (folder_id,)).fetchall()
         return self._conn.execute(
-            "SELECT id, uid, date, subject, sender, flags, has_attach "
-            "FROM message WHERE folder_id = ? ORDER BY date, id",
-            (folder_id,)).fetchall()
+            "SELECT * FROM (SELECT id, uid, date, subject, sender, flags, "
+            "has_attach FROM message WHERE folder_id = ? "
+            "ORDER BY date DESC, id DESC LIMIT ?) ORDER BY date, id",
+            (folder_id, int(limit))).fetchall()
 
     def message_row(self, message_id):
         return self._conn.execute(

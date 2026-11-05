@@ -128,6 +128,45 @@ Not measured: mailboxes with large attachments, high-latency links, 500k+
 messages, the GUI table with thousands of rows, FTS5 (not built into
 Mageia's SQLCipher).
 
+### GUI responsiveness during sync (0.1.0)
+
+Symptom: selecting another folder while a sync ran sometimes did nothing.
+The tree highlighted the new folder, but the list kept showing the old one.
+
+Cause: in the Qt and GTK backends of python-manatools, `waitForEvent()` runs
+the toolkit's pending events and then clears its single pending-event slot.
+A click made while the window was busy between two waits (a live list
+redraw, a DB query) is therefore delivered and then thrown away. The proper
+fix is a per-dialog event queue in python-manatools. Until a release has it,
+0.1.x works around it in the application, the way dnfdragora and
+manafirewall keep their windows responsive:
+
+- **Worker to UI queue.** The sync engine reports progress through
+  `notify(kind, folder_id)`: `folder` when a folder starts, `mail` after each
+  committed batch, `done` when the folder finished. `SyncRunner` puts these
+  events on a `SimpleQueue`, and the window drains up to 500 per tick. The
+  list is redrawn only when the folder on screen changed, instead of polling
+  its signature, and the status line names the folder being synced.
+- **User first.** No live redraw within 1 s of the user's last input, and at
+  most one every 1.5 s.
+- **Shorter ticks while syncing.** The loop waits 150 ms while a sync runs,
+  instead of 500 ms.
+- **Selection safety net.** On every tick, `reconcile_selection()` shows
+  whatever the tree or the list has selected if it differs from what is on
+  screen, so a folder or message click whose event was lost is caught up
+  within one tick. A lost button or menu click cannot be recovered this way.
+- **List query.** `list_messages(limit=)` takes the newest rows in SQL
+  (`ORDER BY date DESC LIMIT`), so the 2,000-row list no longer reads the
+  whole folder (P2 below). On a synthetic 20,000-message folder this went
+  from 26.2 ms to 2.0 ms. `messages()` as a whole takes 24 ms, mostly
+  formatting rows.
+
+Tests: `test_sync` (progress events, and a failing callback never stops a
+sync), `test_store` (limit), `test_viewmodel` (the runner queue), and
+`gui_web_smoke` (redraw only on reported changes, throttling, waiting for
+the user, the status line, and lost folder and message clicks caught up on
+a tick).
+
 ## Part 3. Review 2026-10-22
 
 Status 2026-10-22. Review of commit `bcef941` plus the uncommitted delayed-send
