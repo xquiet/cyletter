@@ -50,6 +50,73 @@ def get(url, headers=None):
         return e.code, e.headers, ""
 
 
+def context_menu_checks(win, arch, inbox):
+    yui = win.yui
+    acc = arch.folder_info(inbox)["account_id"]
+    work = arch.add_folder(acc, "R&D <b>", remote_name="R&D <b>")
+    win.reload_tree()
+    win.show_folder(inbox)
+    win.current_message = None
+    row = win.table._rows[0]
+    target = row.data()
+    win.table.selectItem(row)
+    menus = []
+    win.ui.app().openContextMenu = lambda root: menus.append(root) or True
+
+    def widget_ev(reason):
+        return type("E", (), {"eventType": lambda s: yui.YEventType.WidgetEvent,
+                              "widget": lambda s: win.table,
+                              "reason": lambda s: reason})()
+
+    def pick(item):
+        return type("E", (), {"eventType": lambda s: yui.YEventType.MenuEvent,
+                              "item": lambda s: item,
+                              "widget": lambda s: win.table})()
+
+    check("table asks for context menus", win.table.notifyContextMenu())
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    check("context menu opened", len(menus) == 1)
+    top = [c.label() for c in menus[0]._children if not c.isSeparator()]
+    check("context menu entries", top == ["&Move to", "&Copy to", "&Delete"], top)
+    move, copy, delete = [c for c in menus[0]._children if not c.isSeparator()]
+    labels = [c.label() for c in move._children]
+    check("move targets are safe labels", labels == ["R&&D ‹b›"], labels)
+
+    pending = win.vm.pending_changes()
+    win.handle(pick(copy._children[0]))
+    check("copy queued for the server", win.vm.pending_changes() == pending + 1
+          and arch.message_location(target)[0] == inbox
+          and "copy queued" in win.status.text(), win.status.text())
+    check("menu forgotten after a pick", win.ctx_actions == {})
+
+    win.table.selectItem([r for r in win.table._rows if r.data() == target][0])
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    win.handle(widget_ev(yui.YEventReason.ContextMenuCancelled))
+    check("dismissed menu does nothing", win.ctx_actions == {}
+          and win.vm.pending_changes() == pending + 1)
+
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    check("menu reopens on the same row", len(menus) == 3, len(menus))
+    move = [c for c in menus[-1]._children if not c.isSeparator()][0]
+    win.handle(pick(move._children[0]))
+    check("move takes it out of the list", arch.message_location(target) is None
+          and target not in [i.data() for i in win.table._rows]
+          and "moved" in win.status.text(), win.status.text())
+
+    win.show_folder(inbox)
+    row = win.table._rows[0]
+    victim = row.data()
+    win.table.selectItem(row)
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    delete = [c for c in menus[-1]._children if not c.isSeparator()][-1]
+    asked = []
+    win._popup = lambda msg, *a, **k: asked.append(msg) or True
+    win.handle(pick(delete))
+    check("delete from the menu asks and deletes", asked == ["Delete this message?"]
+          and arch.message_location(victim) is None)
+    check("menu bar still works after a pick", win.handle(pick(win.mi_quit)) is False)
+
+
 def main():
     tmp = Path(tempfile.mkdtemp())
     arch = Archive.create(tmp / "a.espedy", "pw")
@@ -294,6 +361,12 @@ def main():
           win.sync_log)
     check("problem counted in the status line", "1 problem(s)" in win.status.text(),
           win.status.text())
+
+    # context menu on a list row: Move to, Copy to, Delete
+    if win.has_context_menu:
+        context_menu_checks(win, arch, inbox)
+    else:
+        print("skip context menu: this python-manatools has none")
 
     # the dialogs build on this backend (closed straight away)
     real_popup = win.factory.createPopupDialog

@@ -57,26 +57,58 @@ def mark_flagged(archive, message_id, flagged=True):
         set_flags(archive, message_id, remove=["\\Flagged"])
 
 
-def move_message(archive, message_id, dest_folder_id):
+def _route(archive, message_id, dest_folder_id, verb):
+    """Check a move or copy; return (folder_id, uid, src, dest, on_server)."""
     folder_id, uid, _flags, src = _locate(archive, message_id)
     dest = archive.folder_info(dest_folder_id)
     if dest is None:
         raise ActionError("no such destination folder")
-    if folder_id == dest_folder_id:
+    if src["kind"] == "local" and dest["kind"] == "local":
+        return folder_id, uid, src, dest, False
+    if (src["kind"] == "imap" and dest["kind"] == "imap"
+            and src["account_id"] == dest["account_id"]
+            and uid is not None and src["remote_name"] and dest["remote_name"]):
+        return folder_id, uid, src, dest, True
+    raise ActionError("%s between local and server folders or between "
+                      "accounts is not supported yet" % verb)
+
+
+def move_message(archive, message_id, dest_folder_id):
+    loc = archive.message_location(message_id)
+    if loc is not None and loc[0] == dest_folder_id:
         return
+    folder_id, uid, src, dest, on_server = _route(
+        archive, message_id, dest_folder_id, "moving")
     with archive.transaction():
-        if src["kind"] == "local" and dest["kind"] == "local":
+        if not on_server:
             archive.move_local(message_id, dest_folder_id)
-        elif (src["kind"] == "imap" and dest["kind"] == "imap"
-              and src["account_id"] == dest["account_id"]
-              and uid is not None and src["remote_name"] and dest["remote_name"]):
+        else:
             archive.queue_op(src["account_id"], "move", {
                 "folder": src["remote_name"], "uidvalidity": src["uidvalidity"],
                 "uid": uid, "dest": dest["remote_name"]})
             archive.delete_message(message_id)
-        else:
-            raise ActionError("moving between local and server folders or "
-                              "between accounts is not supported yet")
+
+
+def copy_message(archive, message_id, dest_folder_id) -> str:
+    """Copy a message into another folder of the same account.
+
+    Local folders get the copy at once ("copied"). A server copy is queued
+    ("queued"): the next sync pulls it down with the UID the server gave it,
+    so no local row is made now that the sync would duplicate.
+    """
+    folder_id, uid, src, dest, on_server = _route(
+        archive, message_id, dest_folder_id, "copying")
+    if folder_id == dest_folder_id:
+        raise ActionError("the message is already in that folder")
+    if not on_server:
+        flags = archive.message_location(message_id)[2] or ""
+        archive.add_message(dest_folder_id, archive.raw_message(message_id),
+                            flags=flags)
+        return "copied"
+    archive.queue_op(src["account_id"], "copy", {
+        "folder": src["remote_name"], "uidvalidity": src["uidvalidity"],
+        "uid": uid, "dest": dest["remote_name"]})
+    return "queued"
 
 
 def delete_message(archive, message_id) -> str:

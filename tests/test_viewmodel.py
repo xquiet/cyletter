@@ -139,3 +139,36 @@ def test_outbox_hold_release_and_cancel(vm, monkeypatch):
     assert [r.outbox_id for r in vm.outbox_rows()] == [soon]
     with pytest.raises(KeyError):
         vm.outbox_cancel(held)
+
+
+def test_folder_targets_same_account_without_current(vm):
+    a = vm.archive
+    acc = a.folder_info(vm.ids["inbox"])["account_id"]
+    for fid in (vm.ids["inbox"], vm.ids["proj"]):
+        with a.transaction():
+            a._conn.execute("UPDATE folder SET remote_name = name WHERE id = ?",
+                            (fid,))
+    odd = a.add_folder(acc, "R&D <i>\x1b[2J", remote_name="R&D")
+    a.add_folder(acc, "NoSelect")                 # no server name: not a target
+    other = a.add_account("other", "imap")
+    a.add_folder(other, "Elsewhere", remote_name="Elsewhere")
+    mid = a.list_messages(vm.ids["inbox"])[0][0]
+    targets = vm.folder_targets(mid)
+    assert [fid for fid, _ in targets] == [vm.ids["proj"], odd] or \
+        [fid for fid, _ in targets] == [odd, vm.ids["proj"]]
+    labels = dict(targets)
+    assert labels[vm.ids["proj"]] == "Work/Projects"
+    assert labels[odd] == "R&&D ‹i›[2J"
+    assert vm.folder_targets(99999) == []
+
+
+def test_move_and_copy_through_the_view_model(vm):
+    a = vm.archive
+    loc = a.add_account("Local", "local")
+    f1, f2 = a.add_folder(loc, "A"), a.add_folder(loc, "B")
+    mid = a.add_message(f1, mail(7))
+    assert vm.folder_targets(mid) == [(f2, "B")]
+    assert vm.copy(mid, f2) == "copied"
+    vm.move(mid, f2)
+    assert a.message_location(mid)[0] == f2
+    assert len(a.list_messages(f2)) == 2 and a.list_messages(f1) == []

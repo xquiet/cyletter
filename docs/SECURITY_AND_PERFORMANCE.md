@@ -28,7 +28,7 @@ malware running as the user while the archive is unlocked, hardware attacks.
 | HTML mail | Sanitizer (manatools `YHtmlView`) checked against 73 XSS/tracking/spoofing vectors by an independent checker; remote content blocked by default | `test_security_html` |
 | Links | Never opened by the view; confirmation shows the cleaned target, flags user-info tricks, look-alike (IDN) hosts, bare IPs, hidden characters; only http/https/mailto open | `test_security_text` |
 | Terminal output | Escape sequences, control codes and bidi overrides stripped from everything the CLI prints (subjects, bodies, names, server errors) | `test_cli`, `test_security_text` |
-| GUI labels | Untrusted text never goes into toolkit labels as-is (Qt guesses rich text from `<`); mail headers are shown inside the sanitising view | `test_viewmodel`, `safe_label` |
+| GUI labels | Untrusted text never goes into toolkit labels as-is (Qt guesses rich text from `<`); mail headers are shown inside the sanitising view; server folder names in the message context menu also get `&` doubled, so they cannot set a mnemonic (`menu_label`) | `test_viewmodel`, `test_security_text`, `safe_label` |
 | Attachments | Names reduced to a bare file name; save refuses symlinks, private mode; open uses a private temp dir removed on exit; executable-type files, including double extensions, need confirmation | `test_attachments` |
 | Storage | SQLCipher (AES-256) with Argon2id-derived key; file private (0600) from its first byte including `-wal`/`-shm`; all SQL parameterised (static check); search input bounded and escaped | `test_store`, `test_security_text` |
 | Secrets | Passwords in the OS keyring, never in config or output; failed logins do not echo them | `test_cli`, `test_security_imap` |

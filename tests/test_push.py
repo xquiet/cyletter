@@ -100,6 +100,23 @@ async def test_move_between_folders(srv, arch, acc, connect):
 
 
 @scenario
+async def test_copy_between_folders(srv, arch, acc, connect):
+    c = await seed(srv, arch, acc, connect, boxes=("INBOX", "Archive"))
+    _, mid = mid_of(arch, acc, "INBOX", 1)
+    archive_id = arch.folder_by_remote(acc, "Archive")
+    assert actions.copy_message(arch, mid, archive_id) == "queued"
+    assert subjects(arch, archive_id) == []      # arrives with the server's UID
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 1 and not report.push.dropped, report.push
+    assert [m.uid for m in srv.boxes["INBOX"].msgs] == [1, 2]
+    assert len(srv.boxes["Archive"].msgs) == 1
+    assert subjects(arch, archive_id) == ["msg 2"]
+    assert len(arch.list_messages(arch.folder_by_remote(acc, "INBOX"))) == 2
+    with pytest.raises(ActionError):
+        actions.copy_message(arch, mid, arch.folder_by_remote(acc, "INBOX"))
+    await c.close()
+
+@scenario
 async def test_folder_names_go_back_as_the_server_listed_them(
         srv, arch, acc, connect):
     # modified UTF-7 on the wire; "R&D" is what sloppy servers send for "R&-D"
@@ -184,6 +201,11 @@ def test_local_only_account_never_queues(tmp_path, monkeypatch):
         actions.move_message(a, mid, f2)
         assert a.pending_ops() == [] and "\\Seen" in a.message_location(mid)[2]
         assert a.message_location(mid)[0] == f2
+        assert actions.copy_message(a, mid, f1) == "copied"
+        assert a.pending_ops() == []
+        (copy,) = a.list_messages(f1)
+        assert a.raw_message(copy[0]) == a.raw_message(mid)
+        assert "\\Seen" in a.message_location(copy[0])[2]
         assert actions.delete_message(a, mid) == "deleted-local"
         with pytest.raises(ActionError):
             actions.mark_read(a, 999)
@@ -199,6 +221,8 @@ def test_cross_kind_move_refused(tmp_path, monkeypatch):
         mid = a.add_message(lf, mail(1))
         with pytest.raises(ActionError):
             actions.move_message(a, mid, rf)
+        with pytest.raises(ActionError):
+            actions.copy_message(a, mid, rf)
 
 
 @pytest.mark.parametrize("mode", ["no-uidplus"])

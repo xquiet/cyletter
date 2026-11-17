@@ -68,6 +68,9 @@ class MainWindow:
         self.current_rendered = None
         self._shown = None              # (folder id, list signature) on screen
         self._live_at = 0.0
+        self.ctx_actions = {}           # id(menu item) -> (verb, folder id)
+        self.ctx_root = None            # keeps those menu items alive
+        self.ctx_message = None         # message the open context menu is about
         self._build()
         self.schedule_send()
 
@@ -118,6 +121,13 @@ class MainWindow:
         header.addColumn("Subject")
         self.table = f.createTable(top, header, False)
         self.table.setNotify(True)
+        # Older python-manatools has no context menus: the Message menu stays.
+        self.has_context_menu = (
+            hasattr(self.table, "setNotifyContextMenu")
+            and hasattr(self.ui.app(), "openContextMenu")
+            and hasattr(yui.YEventReason, "ContextMenuActivated"))
+        if self.has_context_menu:
+            self.table.setNotifyContextMenu(True)
         more = f.createHBox(top)
         self.btn_older = f.createPushButton(
             more, "Load %d o&lder messages" % WINDOW)
@@ -603,8 +613,12 @@ class MainWindow:
             text, self.vm.pending_changes()))
         self.sync_requested = self.auto_sync
 
-    def act_on_message(self, verb):
-        mid = self.current_message
+    def act_on_message(self, verb, mid=None, folder_id=None):
+        """Apply *verb* to message *mid* (default: the one being read).
+
+        move and copy need *folder_id*, the destination."""
+        if mid is None:
+            mid = self.current_message
         if mid is None:
             self.set_status("select a message first")
             return
@@ -620,14 +634,60 @@ class MainWindow:
                 if not self._popup("Delete this message?", "&Delete"):
                     return
                 outcome = self.vm.delete(mid)
-                self.current_message = None
-                self.clear_reader()
+                self._forget(mid)
                 return self.after_change("message %s" % outcome)
+            elif verb == "move":
+                self.vm.move(mid, folder_id)
+                self._forget(mid)
+                return self.after_change("message moved")
+            elif verb == "copy":
+                outcome = self.vm.copy(mid, folder_id)
+                return self.after_change("message copied" if outcome == "copied"
+                                         else "copy queued")
         except Exception as exc:        # ActionError and friends: show, keep running
             _log.warning("message %d: %s failed: %s", mid, verb, exc)
             self.set_status("action failed: %s" % exc)
             return
         self.after_change("updated")
+
+    def _forget(self, mid):
+        """*mid* left the folder on screen: empty the reader if it showed it."""
+        if mid == self.current_message:
+            self.clear_reader()
+
+    def open_message_menu(self):
+        """Right-click on a list row: Move to, Copy to, Delete."""
+        from manatools.aui.yui_common import YMenuItem
+        sel = self.table.selectedItem()
+        mid = sel.data() if sel is not None else None
+        if mid is None:
+            return
+        targets = self.vm.folder_targets(mid)
+        root = YMenuItem("message", is_menu=True)
+        actions = {}
+        for verb, label, icon in (("move", "&Move to", "go-jump"),
+                                  ("copy", "&Copy to", "edit-copy")):
+            sub = root.addMenu(label, icon_name=icon)
+            for fid, path in targets:
+                actions[id(sub.addItem(path))] = (verb, fid)
+            if not targets:
+                sub.addItem("(no other folder)").setEnabled(False)
+        root.addSeparator()
+        actions[id(root.addItem("&Delete", icon_name="edit-delete"))] = ("delete", None)
+        self.ctx_root, self.ctx_actions, self.ctx_message = root, actions, mid
+        if not self.ui.app().openContextMenu(root):
+            self.ctx_actions = {}
+
+    def context_pick(self, item):
+        """A context menu entry was picked; False if it is not one of ours."""
+        picked = self.ctx_actions.get(id(item))
+        mid = self.ctx_message
+        self.ctx_root, self.ctx_actions, self.ctx_message = None, {}, None
+        if picked is None:
+            return False
+        verb, fid = picked
+        self.act_on_message(verb, mid, fid)
+        return True
 
     # -- composing ---------------------------------------------------------
 
@@ -940,6 +1000,8 @@ class MainWindow:
                 self.start_sync()
         elif et == yui.YEventType.MenuEvent:
             item = ev.item()
+            if self.ctx_actions and self.context_pick(item):
+                return True
             if item is self.mi_quit:
                 return False
             if item is self.mi_sync:
@@ -983,6 +1045,12 @@ class MainWindow:
                 sel = self.tree.selectedItem()
                 if sel is not None and sel.data() is not None:
                     self.show_folder(sel.data())
+            elif w == self.table and self.has_context_menu and \
+                    ev.reason() == yui.YEventReason.ContextMenuActivated:
+                self.open_message_menu()
+            elif w == self.table and self.has_context_menu and \
+                    ev.reason() == yui.YEventReason.ContextMenuCancelled:
+                self.ctx_root, self.ctx_actions, self.ctx_message = None, {}, None
             elif w == self.table:
                 sel = self.table.selectedItem()
                 if sel is not None and sel.data() is not None:

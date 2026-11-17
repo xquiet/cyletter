@@ -38,3 +38,12 @@ def safe_label(text: str, limit: int = 300) -> str:
     """
     text = strip_controls(text).replace("<", "‹").replace(">", "›")
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def menu_label(text: str, limit: int = 300) -> str:
+    """Text for a menu entry: safe_label, plus '&' doubled.
+
+    Menus take '&' as a mnemonic marker; a folder name such as "R&D" would
+    otherwise lose its '&' and gain a keyboard shortcut chosen by the server.
+    """
+    return safe_label(text, limit).replace("&", "&&")

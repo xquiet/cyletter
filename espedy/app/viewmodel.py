@@ -13,7 +13,7 @@ from espedy.core.mime import (Draft, RenderedMessage, build_message, make_forwar
                               make_reply, render_message)
 from espedy.core.smtp import describe_wait
 from espedy.core.sync import actions
-from espedy.core.textsafe import safe_label, strip_controls
+from espedy.core.textsafe import menu_label, safe_label, strip_controls
 
 LIST_LIMIT = 2000
 
@@ -124,6 +124,34 @@ class MailViewModel:
 
     def delete(self, message_id) -> str:
         return actions.delete_message(self.archive, message_id)
+
+    def move(self, message_id, folder_id):
+        actions.move_message(self.archive, message_id, folder_id)
+
+    def copy(self, message_id, folder_id) -> str:
+        return actions.copy_message(self.archive, message_id, folder_id)
+
+    def folder_targets(self, message_id) -> list[tuple[int, str]]:
+        """Folders a message can be moved or copied to: ``[(folder_id, label)]``.
+
+        Only the message's own account (moving across accounts is not
+        supported), without its current folder, in tree order. Labels are the
+        full folder path, made safe for a label and with '&' doubled so menus
+        do not take it for a mnemonic.
+        """
+        loc = self.archive.message_location(message_id)
+        if loc is None:
+            return []
+        info = self.archive.folder_info(loc[0])
+        out = []
+        for fid, path, _su, _count in self.archive.folder_paths(info["account_id"]):
+            if fid == loc[0]:
+                continue
+            if info["kind"] == "imap" and \
+                    self.archive.folder_info(fid)["remote_name"] is None:
+                continue
+            out.append((fid, menu_label(path)))
+        return out
 
     # -- attachments ---------------------------------------------------------
 

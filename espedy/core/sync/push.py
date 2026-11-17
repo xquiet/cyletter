@@ -41,6 +41,8 @@ async def push_ops(archive, account_id, client) -> PushResult:
                     await client.uid_store(uid, p["mode"], p["flags"])
                 elif kind == "move":
                     await client.uid_move(uid, p["dest"], encoded=True)
+                elif kind == "copy":
+                    await client.uid_copy(uid, p["dest"], encoded=True)
                 elif kind == "delete":
                     await client.uid_store(uid, "+FLAGS", ["\\Deleted"])
                     await client.uid_expunge(uid)

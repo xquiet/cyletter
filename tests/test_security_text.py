@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
 
-from espedy.core.textsafe import safe_label, strip_controls
+from espedy.core.textsafe import menu_label, safe_label, strip_controls
 from espedy.core.urls import describe_link
 
 
@@ -23,6 +23,13 @@ def test_strip_controls(text, expected):
 def test_safe_label_blocks_markup_and_bounds_length():
     out = safe_label('<b>Boss</b> <img src="file:///etc/passwd">' + "x" * 1000)
     assert "<" not in out and ">" not in out and len(out) <= 300
+
+
+def test_menu_label_keeps_ampersands_literal():
+    # server folder names land in the Move to / Copy to context menu
+    out = menu_label("R&D <b>x</b>\x1b[31m&&\u202e")
+    assert out == "R&&D ‹b›x‹/b›[31m&&&&"
+    assert "<" not in out and "\x1b" not in out and "\u202e" not in out
 
 
 @pytest.mark.parametrize("url,openable,warn", [
