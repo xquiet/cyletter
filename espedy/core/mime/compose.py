@@ -9,6 +9,8 @@ from email import policy
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr
 
+from espedy.core.textsafe import strip_controls
+
 # Everything str.splitlines() treats as a line break, plus other control codes.
 _BAD_CHARS = re.compile("[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
 _ADDR_RE = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+$")
@@ -66,22 +68,33 @@ def _cte(text):
 
 def build_message(draft: Draft):
     """Return ``(raw_bytes, envelope_from, recipients)``."""
+    return _checked(draft, False)
+
+
+def build_draft(draft: Draft) -> bytes:
+    """The message as it is kept in a Drafts folder: recipients may still be
+    missing and Bcc is written out, so editing it again restores it. Never
+    hand these bytes to SMTP; make_edit plus build_message does the sending."""
+    return _checked(draft, True)[0]
+
+
+def _checked(draft, unfinished):
     try:
-        return _build_message(draft)
+        return _build_message(draft, unfinished)
     except ComposeError:
         raise
     except (ValueError, TypeError, UnicodeError) as exc:   # header policy refusals
         raise ComposeError("cannot build message: %s" % exc) from exc
 
 
-def _build_message(draft: Draft):
+def _build_message(draft: Draft, unfinished=False):
     frm = parse_addresses([draft.from_addr], "From")
     if len(frm) != 1:
         raise ComposeError("exactly one From address required")
     to = parse_addresses(draft.to, "To")
     cc = parse_addresses(draft.cc, "Cc")
     bcc = parse_addresses(draft.bcc, "Bcc")
-    if not (to or cc or bcc):
+    if not (to or cc or bcc or unfinished):
         raise ComposeError("no recipients")
 
     msg = EmailMessage(policy=policy.SMTP)
@@ -90,6 +103,8 @@ def _build_message(draft: Draft):
         msg["To"] = ", ".join(formataddr(a) for a in to)
     if cc:
         msg["Cc"] = ", ".join(formataddr(a) for a in cc)
+    if bcc and unfinished:
+        msg["Bcc"] = ", ".join(formataddr(a) for a in bcc)
     msg["Subject"] = _clean(draft.subject, "Subject")
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=frm[0][1].split("@", 1)[1])
@@ -154,3 +169,24 @@ def make_forward(original, from_addr):
                                          original.subject, original.to))
     return Draft(from_addr=from_addr, subject=_prefixed(original.subject, "Fwd"),
                  body=head + original.text)
+
+
+def make_edit(original, from_addr):
+    """Draft holding *original* (a RenderedMessage) again, to edit and send: a
+    saved draft, or any message used as a template.
+
+    The sender is always *from_addr*, never the stored From. Headers lose
+    their control characters here so the user is not refused at Send for
+    something the input fields cannot show; addresses are still checked by
+    build_message. Only the plain text is kept: an HTML part is dropped.
+    """
+    def one(value):
+        value = strip_controls(value or "").strip()
+        return [value] if value else []
+    return Draft(from_addr=from_addr, to=one(original.to), cc=one(original.cc),
+                 bcc=one(original.bcc),
+                 subject=strip_controls(original.subject or ""),
+                 body=original.text or "",
+                 attachments=[(a.name, a.data, a.mime) for a in original.attachments],
+                 in_reply_to=strip_controls(original.in_reply_to or ""),
+                 references=strip_controls(original.references or ""))

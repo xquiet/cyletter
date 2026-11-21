@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
 
-from espedy.core.mime import (Draft, RenderedMessage, build_message, make_forward,
-                              make_reply, render_message)
+from espedy.core.mime import (Draft, RenderedMessage, build_draft, build_message, make_edit,
+                              make_forward, make_reply, render_message)
 from espedy.core.smtp import describe_wait
 from espedy.core.store import local
 from espedy.core.sync import actions
@@ -336,7 +336,8 @@ class MailViewModel:
     # -- composing -----------------------------------------------------------
 
     def prepare_draft(self, kind, account_cfg, message_id=None) -> Draft:
-        """*kind*: new, reply, replyall or forward. Needs a sending account."""
+        """*kind*: new, reply, replyall, forward or edit (the message itself
+        again: a saved draft, or a template). Needs a sending account."""
         sender = account_cfg.sender_address()
         if kind == "new" or message_id is None:
             return Draft(from_addr=sender)
@@ -344,8 +345,22 @@ class MailViewModel:
         original = render_message(arch.raw_message(inner))
         if kind == "forward":
             return make_forward(original, sender)
+        if kind == "edit":
+            return make_edit(original, sender)
         return make_reply(original, sender, reply_all=(kind == "replyall"),
                           my_addresses=[account_cfg.email])
+
+    def is_draft(self, message_id) -> bool:
+        """The message sits in the Drafts folder of its account."""
+        if message_id is None:
+            return False
+        try:
+            arch, inner, _slot = self._at(message_id)
+        except actions.ActionError:
+            return False
+        loc = arch.message_location(inner)
+        info = arch.folder_info(loc[0]) if loc else None
+        return bool(info and info["special_use"] == "drafts")
 
     def queue_draft(self, draft, account_name, delay=0) -> int:
         """Validate and put *draft* in the outbox, held *delay* seconds;
@@ -357,6 +372,16 @@ class MailViewModel:
         return self.archive.queue_outgoing(account_id, env_from, rcpts, raw,
                                            draft.subject,
                                            send_after=time.time() + delay)
+
+    def save_draft(self, draft, account_name) -> int:
+        """Keep *draft* in the account's Drafts folder, uploaded at the next
+        sync; raises ComposeError or ActionError."""
+        raw = build_draft(draft)
+        account_id = self.archive.find_account(account_name)
+        if account_id is None:
+            raise actions.ActionError(
+                "this account has no Drafts folder yet (sync first)")
+        return actions.save_draft(self.archive, account_id, raw)
 
     def outbox_summary(self, now=None) -> str:
         now = time.time() if now is None else now

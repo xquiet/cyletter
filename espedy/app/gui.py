@@ -22,11 +22,14 @@ from . import about, logsetup
 from .config import (LOG_LEVELS, MAX_SEND_DELAY, ConfigError, Preferences,
                      load_accounts, load_preferences, save_preferences)
 from .logsetup import register_secret, run_async, wire_trace
+from espedy.core.sync.actions import ActionError
 from .viewmodel import SLOT, EventGuard, MailViewModel, SyncRunner
 
 _log = logging.getLogger(__name__)
 
 LIVE_REFRESH = 1.5      # seconds between list redraws while a sync runs
+
+SAVED_DRAFT = -1        # _compose_dialog: kept in Drafts instead of queued
 
 TRACE_WARNING = (
     "The protocol trace is on (ESPEDY_IMAP_TRACE).\n"
@@ -61,8 +64,8 @@ class MainWindow:
         self.ui = YUI_ui()
         self.factory = self.ui.widgetFactory()
         if not hasattr(self.factory, "createHtmlView"):
-            raise CliError("this python-manatools has no YHtmlView; use the "
-                           "htmlview branch (set PYTHONPATH)")
+            raise CliError("this python-manatools has no YHtmlView; use a "
+                           "current main checkout (set PYTHONPATH)")
         self.current_folder = None
         self.current_message = None
         self.current_rendered = None
@@ -116,6 +119,8 @@ class MainWindow:
         self.mi_reply = bar.addItem(new_menu, "&Reply", icon_name="mail-reply-sender")
         self.mi_replyall = bar.addItem(new_menu, "Reply to &all", icon_name="mail-reply-all")
         self.mi_forward = bar.addItem(new_menu, "&Forward", icon_name="mail-forward")
+        self.mi_edit = bar.addItem(new_menu, "&Edit draft / as new",
+                                   icon_name="document-edit")
         self.mi_outbox = bar.addItem(new_menu, "&Outbox...", icon_name="mail-queue")
         help_menu = bar.addMenu("&Help")
         self.mi_manual = bar.addItem(help_menu, "&Manual", icon_name="help-contents")
@@ -963,6 +968,9 @@ class MainWindow:
                     lambda verb=verb, fid=fid: self.act_on_message(verb, mid, fid)
             if not targets:
                 sub.addItem("(no other folder)").setEnabled(False)
+        edit = "&Edit draft" if self.vm.is_draft(mid) else "&Edit as new"
+        actions[id(root.addItem(edit, icon_name="document-edit"))] = \
+            lambda: self.act_compose("edit", mid)
         root.addSeparator()
         actions[id(root.addItem("&Delete", icon_name="edit-delete"))] = \
             lambda: self.act_on_message("delete", mid)
@@ -998,23 +1006,39 @@ class MainWindow:
                         return a
         return accounts[0]
 
-    def act_compose(self, kind):
+    def act_compose(self, kind, mid=None):
+        """Open the compose window; *mid* is the message replied to, forwarded
+        or edited (default: the one being read)."""
+        if mid is None:
+            mid = self.current_message
         acc = self.sending_account()
         if acc is None:
             self.set_status("no account can send: set email and smtp_host "
                             "(espedy account add --email ... --smtp-host ...)")
             return
-        if kind != "new" and self.current_message is None:
+        if kind != "new" and mid is None:
             self.set_status("select a message first")
             return
         try:
-            draft = self.vm.prepare_draft(kind, acc, self.current_message)
-        except ComposeError as exc:     # hostile or odd headers in the original
-            self.set_status("cannot prepare a reply: %s" % exc)
+            draft = self.vm.prepare_draft(kind, acc, mid)
+        except (ComposeError, ActionError) as exc:  # hostile or odd original
+            self.set_status("cannot prepare the message: %s" % exc)
             return
         delay = self._compose_dialog(draft, acc.name)
         if delay is None:
             return
+        if kind == "edit" and self.vm.is_draft(mid) and not self.vm.is_read_only(mid):
+            # sent or saved again: do not leave the old copy behind
+            try:
+                self.vm.delete(mid)
+                self._forget(mid)
+                if self.current_folder is not None:
+                    self.show_folder(self.current_folder,
+                                     keep_message=self.current_message)
+            except ActionError as exc:
+                _log.warning("old draft %d not removed: %s", mid, exc)
+        if delay == SAVED_DRAFT:
+            return self.after_change("draft saved")
         if delay:
             self.set_status("held for %s before sending; Compose > Outbox cancels "
                             "it" % describe_wait(delay))
@@ -1033,7 +1057,8 @@ class MainWindow:
 
     def _compose_dialog(self, draft, account_name):
         """Edit *draft* in a popup; queue it on Send. Returns the seconds the
-        message is held (0 = send at once), or None when nothing was queued."""
+        message is held (0 = send at once), SAVED_DRAFT when it went to the
+        Drafts folder instead, or None when it was dropped."""
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
@@ -1043,12 +1068,17 @@ class MainWindow:
         cc = f.createInputField(box, "Cc")
         cc.setValue(", ".join(draft.cc))
         bcc = f.createInputField(box, "Bcc")
+        bcc.setValue(", ".join(draft.bcc))
         subject = f.createInputField(box, "Subject")
         subject.setValue(draft.subject)
         body = f.createMultiLineEdit(box, "Message")
         body.setValue(draft.body)
         body.setStretchable(yui.YUIDimension.YD_VERT, True)
-        attach_label = f.createLabel(box, "Attachments: none")
+        def attached():
+            # names come from the user's files or from a stored draft
+            return safe_label("Attachments: " + (", ".join(
+                a[0] for a in draft.attachments) or "none"), 300)
+        attach_label = f.createLabel(box, attached())
         prefs = self.preferences()
         delay_row = f.createHBox(box)
         chk_delay = f.createCheckBox(delay_row, "&Hold before sending",
@@ -1060,11 +1090,17 @@ class MainWindow:
         row = f.createHBox(box)
         b_attach = f.createPushButton(row, "&Attach...")
         f.createHStretch(row)
+        b_draft = f.createPushButton(row, "Save &draft")
         b_send = f.createPushButton(row, "&Send")
         b_cancel = f.createPushButton(row, "&Cancel")
 
         def split(text):
             return [p.strip() for p in text.split(",") if p.strip()]
+
+        def read_fields():
+            draft.to, draft.cc, draft.bcc = (
+                split(to.value()), split(cc.value()), split(bcc.value()))
+            draft.subject, draft.body = subject.value(), body.value()
 
         queued = None
         while True:
@@ -1086,12 +1122,18 @@ class MainWindow:
                     except OSError as exc:
                         error.setText("cannot read file: %s" % exc)
                         continue
-                    attach_label.setText("Attachments: " + ", ".join(
-                        a[0] for a in draft.attachments))
+                    attach_label.setText(attached())
+            elif w == b_draft:
+                read_fields()
+                try:
+                    self.vm.save_draft(draft, account_name)
+                except (ComposeError, ActionError) as exc:
+                    error.setText("cannot save the draft: %s" % exc)
+                    continue
+                queued = SAVED_DRAFT
+                break
             elif w == b_send:
-                draft.to, draft.cc, draft.bcc = (
-                    split(to.value()), split(cc.value()), split(bcc.value()))
-                draft.subject, draft.body = subject.value(), body.value()
+                read_fields()
                 delay = 0
                 if chk_delay.value() == yui.YCheckBoxState.YCheckBox_on:
                     delay = max(0, min(int(delay_secs.value()), MAX_SEND_DELAY))
@@ -1346,6 +1388,8 @@ class MainWindow:
                 self.act_compose("replyall")
             elif item is self.mi_forward:
                 self.act_compose("forward")
+            elif item is self.mi_edit:
+                self.act_compose("edit")
         elif et == yui.YEventType.WidgetEvent:
             w = ev.widget()
             if w in (self.tree, self.table) and self.has_context_menu and \

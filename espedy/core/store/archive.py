@@ -576,14 +576,26 @@ class Archive:
                 if row:
                     self.delete_message(row[0])
 
-    def clear_folder(self, folder_id):
+    def clear_folder(self, folder_id, keep_unsynced=False):
+        """Drop the mail of a folder. *keep_unsynced* spares the rows the
+        server never had (no UID: drafts saved here, waiting to be uploaded)."""
         with self.transaction():
-            if self.has_fts:
+            if keep_unsynced:
+                if self.has_fts:
+                    self._conn.execute(
+                        "DELETE FROM message_fts WHERE rowid IN (SELECT id FROM "
+                        "message WHERE folder_id = ? AND uid IS NOT NULL)",
+                        (folder_id,))
                 self._conn.execute(
-                    "DELETE FROM message_fts WHERE rowid IN "
-                    "(SELECT id FROM message WHERE folder_id = ?)", (folder_id,))
-            self._conn.execute(
-                "DELETE FROM message WHERE folder_id = ?", (folder_id,))
+                    "DELETE FROM message WHERE folder_id = ? AND uid IS NOT NULL",
+                    (folder_id,))
+            else:
+                if self.has_fts:
+                    self._conn.execute(
+                        "DELETE FROM message_fts WHERE rowid IN "
+                        "(SELECT id FROM message WHERE folder_id = ?)", (folder_id,))
+                self._conn.execute(
+                    "DELETE FROM message WHERE folder_id = ?", (folder_id,))
             self._conn.execute(
                 "UPDATE folder SET fetch_floor = NULL WHERE id = ?", (folder_id,))
 

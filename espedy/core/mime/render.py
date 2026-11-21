@@ -38,6 +38,8 @@ class RenderedMessage:
     message_id: str = ""
     references: str = ""
     reply_to: str = ""
+    bcc: str = ""                      # only a stored draft or Sent copy has one
+    in_reply_to: str = ""
     html: str = ""                     # always set: real HTML or <pre> text
     text: str = ""                     # always set: plain text view
     has_html: bool = False
@@ -127,7 +129,8 @@ def render_message(raw: bytes) -> RenderedMessage:
                           date=_hdr(hv, "Date"),
                           message_id=_hdr(hv, "Message-ID").strip(),
                           references=" ".join(_hdr(hv, "References").split()),
-                          reply_to=_hdr(hv, "Reply-To"))
+                          reply_to=_hdr(hv, "Reply-To"), bcc=_hdr(hv, "Bcc"),
+                          in_reply_to=_hdr(hv, "In-Reply-To").strip())
     plain = html = None
     try:
         p = msg.get_body(preferencelist=("plain",))

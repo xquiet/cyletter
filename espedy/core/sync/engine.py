@@ -147,7 +147,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
     if saved_uv is not None and sel.uidvalidity != saved_uv:
         log.warning("%r: UIDVALIDITY changed from %s to %s, downloading again",
                     name, saved_uv, sel.uidvalidity)
-        archive.clear_folder(folder_id)
+        archive.clear_folder(folder_id, keep_unsynced=True)
         archive.set_folder_sync_state(folder_id, sel.uidvalidity, None)
         local, saved_ms, use_qresync, floor = {}, None, False, None
         res.reset = True

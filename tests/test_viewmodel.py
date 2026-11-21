@@ -172,3 +172,39 @@ def test_move_and_copy_through_the_view_model(vm):
     vm.move(mid, f2)
     assert a.message_location(mid)[0] == f2
     assert len(a.list_messages(f2)) == 2 and a.list_messages(f1) == []
+
+
+def test_edit_a_draft(vm):
+    from types import SimpleNamespace
+    a = vm.archive
+    acc = a.folder_info(vm.ids["inbox"])["account_id"]
+    drafts = a.add_folder(acc, "Drafts", special_use="drafts")
+    mid = a.add_message(drafts, b"From: old@x.org\r\nTo: b@x.org\r\nBcc: c@x.org\r\n"
+                                b"Subject: wip\r\n\r\nhalf\r\n", uid=1)
+    inbox_mid = vm.messages(vm.ids["inbox"])[0][0].message_id
+    assert vm.is_draft(mid) and not vm.is_draft(inbox_mid)
+    assert not vm.is_draft(None) and not vm.is_draft(5 * 10 ** 12)
+    cfg = SimpleNamespace(sender_address=lambda: "me@x.org", email="me@x.org")
+    d = vm.prepare_draft("edit", cfg, mid)
+    assert (d.from_addr, d.to, d.bcc, d.subject) == \
+        ("me@x.org", ["b@x.org"], ["c@x.org"], "wip")
+    assert d.body.strip() == "half"
+    assert vm.queue_draft(d, "home") > 0
+
+
+def test_save_draft_through_the_view_model(vm):
+    from espedy.core.mime import ComposeError, Draft
+    from espedy.core.sync.actions import ActionError
+    a = vm.archive
+    d = Draft(from_addr="me@x.org", subject="wip", body="half")
+    with pytest.raises(ActionError):            # no Drafts folder yet
+        vm.save_draft(d, "home")
+    with pytest.raises(ActionError):
+        vm.save_draft(d, "nobody")
+    acc = a.folder_info(vm.ids["inbox"])["account_id"]
+    a.add_folder(acc, "Drafts", special_use="drafts", remote_name="Drafts")
+    mid = vm.save_draft(d, "home")
+    assert vm.is_draft(mid) and vm.pending_changes() == 1
+    with pytest.raises(ComposeError):
+        vm.save_draft(Draft(from_addr="me@x.org", to=["nope"]), "home")
+    assert vm.delete(mid) == "deleted-local"

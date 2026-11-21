@@ -4,7 +4,8 @@ from email.parser import BytesParser
 
 import pytest
 
-from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
+from espedy.core.mime import (ComposeError, Draft, build_draft, build_message, make_edit,
+                              make_forward,
                               make_reply, render_message)
 
 
@@ -87,3 +88,48 @@ def test_very_long_lines_stay_wire_safe():
                                     body="x" * 5000 + "\n"))
     assert raw.isascii() and max(len(l) for l in raw.split(b"\r\n")) <= 998
     assert render_message(raw).text.strip() == "x" * 5000
+
+
+def test_edit_restores_a_stored_draft():
+    stored = Draft(from_addr="Old <old@x.org>", to=["Bob <b@x.org>", "c@x.org"],
+                   cc=["d@x.org"], bcc=["e@x.org"], subject="Pl\u00e4ne",
+                   body="half written\n", in_reply_to="<m1@x.org>",
+                   references="<m0@x.org> <m1@x.org>",
+                   attachments=[("a.txt", b"data", "text/plain")])
+    msg = parse(build_message(stored)[0])
+    msg["Bcc"] = "e@x.org"              # a draft on the server keeps its Bcc
+    d = make_edit(render_message(msg.as_bytes()), "me@x.org")
+    assert d.from_addr == "me@x.org"    # never the stored From
+    assert d.subject == "Pl\u00e4ne" and d.body.strip() == "half written"
+    assert d.in_reply_to == "<m1@x.org>" and d.references == "<m0@x.org> <m1@x.org>"
+    assert [(n, b) for n, b, _m in d.attachments] == [("a.txt", b"data")]
+    raw, env_from, rcpts = build_message(d)
+    assert env_from == "me@x.org"
+    assert rcpts == ["b@x.org", "c@x.org", "d@x.org", "e@x.org"]
+    assert b"Bcc" not in raw and b"<e@x.org>" not in raw   # Bcc stays hidden
+
+
+def test_edit_drops_control_characters_but_keeps_bad_addresses_refused():
+    orig = render_message(b"From: x@x.org\r\nTo: not an address\r\n"
+                          b"Subject: a\x1b[31mb\x07\r\n\r\nbody\r\n")
+    d = make_edit(orig, "me@x.org")
+    assert d.subject == "a[31mb"
+    with pytest.raises(ComposeError):
+        build_message(d)
+    d.to = ["ok@x.org"]
+    build_message(d)
+
+
+def test_draft_may_be_unfinished_and_round_trips():
+    d = Draft(from_addr="me@x.org", subject="wip", body="half\n")
+    with pytest.raises(ComposeError):
+        build_message(d)                # no recipients: cannot be sent
+    assert parse(build_draft(d))["Subject"] == "wip"
+    d.bcc, d.cc = ["e@x.org"], ["Carol <c@x.org>"]
+    back = make_edit(render_message(build_draft(d)), "me@x.org")
+    assert back.bcc == ["e@x.org"] and back.cc == ["Carol <c@x.org>"]
+    assert back.body.strip() == "half"
+    with pytest.raises(ComposeError):   # header injection is refused here too
+        build_draft(Draft(from_addr="me@x.org", subject="a\r\nBcc: x@y.org"))
+    with pytest.raises(ComposeError):
+        build_draft(Draft(from_addr="me@x.org", to=["not an address"]))

@@ -244,3 +244,62 @@ def test_unsafe_expunge_refused_without_uidplus(tmp_path, mode):
         await c.close()
         await srv.stop()
     asyncio.run(asyncio.wait_for(main(), 10))
+
+
+DRAFT = b"From: me@x.org\r\nBcc: c@x.org\r\nSubject: wip\r\n\r\nhalf\r\n"
+
+
+async def seed_drafts(srv, arch, acc, connect):
+    srv.box("Drafts")
+    srv.attrs["Drafts"] = "\\HasNoChildren \\Drafts"
+    c = await seed(srv, arch, acc, connect)
+    return c, arch.folder_by_remote(acc, "Drafts")
+
+
+@scenario
+async def test_saved_draft_is_local_at_once_then_uploaded(srv, arch, acc, connect):
+    c, drafts = await seed_drafts(srv, arch, acc, connect)
+    mid = actions.save_draft(arch, acc, DRAFT)
+    (row,) = arch.list_messages(drafts)
+    assert row[0] == mid and row[1] is None and "\\Draft" in row[5]
+    assert srv.boxes["Drafts"].msgs == []
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 1 and arch.pending_ops(acc) == []
+    (msg,) = srv.boxes["Drafts"].msgs
+    assert "\\Draft" in msg.flags
+    (row,) = arch.list_messages(drafts)         # one copy, now with its UID
+    assert row[1] is not None and arch.raw_message(row[0]) == DRAFT
+    await sync_account(arch, acc, c)
+    assert len(arch.list_messages(drafts)) == 1
+
+
+@scenario
+async def test_deleted_draft_is_never_uploaded(srv, arch, acc, connect):
+    c, drafts = await seed_drafts(srv, arch, acc, connect)
+    mid = actions.save_draft(arch, acc, DRAFT)
+    assert actions.delete_message(arch, mid) == "deleted-local"
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 0 and report.push.dropped == []
+    assert srv.boxes["Drafts"].msgs == [] and arch.pending_ops(acc) == []
+
+
+@scenario
+async def test_unsynced_draft_survives_a_uidvalidity_change(srv, arch, acc, connect):
+    c, drafts = await seed_drafts(srv, arch, acc, connect)
+    mid = arch.add_message(drafts, DRAFT)       # no UID, upload not done yet
+    srv.deliver("Drafts", mail(7))
+    await sync_account(arch, acc, c)
+    srv.boxes["Drafts"].uidvalidity += 1
+    await sync_account(arch, acc, c)
+    assert arch.message_location(mid) is not None
+    assert len(arch.list_messages(drafts)) == 2
+
+
+def test_save_draft_needs_a_drafts_folder(tmp_path, monkeypatch):
+    monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
+    a = Archive.create(tmp_path / "a.espedy", "pw")
+    acc = a.add_account("home", "imap")
+    with pytest.raises(ActionError):
+        actions.save_draft(a, acc, DRAFT)
+    assert a.pending_ops(acc) == []
+    a.close()

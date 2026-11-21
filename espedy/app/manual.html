@@ -39,7 +39,7 @@ for confirmation first.</li>
 <li>The <b>Message</b> menu marks messages read or unread, flags them and deletes
 them. Changes apply at once and reach the server at the next synchronisation.</li>
 <li>Right-click a message in the list (F2 in a terminal) to move it or copy it
-to another folder of the same account, or to delete it. A copy between server
+to another folder of the same account, to edit it again, or to delete it. A copy between server
 folders shows up in the destination after the next synchronisation.</li>
 </ul>
 
@@ -47,6 +47,15 @@ folders shows up in the destination after the next synchronisation.</li>
 <p>The <b>Compose</b> menu has <b>New message</b>, <b>Reply</b>, <b>Reply to all</b>
 and <b>Forward</b>. <b>Send</b> puts the message in the outbox; it leaves with the
 next synchronisation.</p>
+<p><b>Edit draft / as new</b> (also on the right-click menu) opens the selected
+message in the compose window with its recipients, subject, text and attachments,
+so you can finish a draft written elsewhere or reuse an old message. Only the
+plain text is kept. A message sent from the Drafts folder is then moved to the
+trash.</p>
+<p><b>Save draft</b> in the compose window keeps the message in the Drafts folder
+of the account instead of sending it; recipients can still be missing. It shows
+there at once and reaches the server at the next synchronisation. Saving a draft
+you opened from Drafts replaces it. <b>Cancel</b> drops the text.</p>
 <p><b>Hold before sending</b> keeps a message in the outbox for a while, so you can
 still change your mind. <b>File &gt; Preferences...</b> can hold every new
 message. <b>Compose &gt; Outbox...</b> lists the waiting messages: <b>Send now</b>

@@ -164,3 +164,25 @@ def delete_message(archive, message_id) -> str:
             "uid": uid})
         archive.delete_message(message_id)
     return "deleted"
+
+
+DRAFT_FLAGS = ("\\Draft", "\\Seen")
+
+
+def save_draft(archive, account_id, raw: bytes) -> int:
+    """Keep *raw* in the account's Drafts folder; returns the message id.
+
+    The row is there at once, without a UID. The queued "append" uploads it
+    and removes the row, and the pull that follows brings it back with the UID
+    the server gave it. Deleting the row before that cancels the upload.
+    """
+    folder_id = archive.special_folder(account_id, "drafts")
+    info = archive.folder_info(folder_id) if folder_id is not None else None
+    if info is None or info["kind"] != "imap" or not info["remote_name"]:
+        raise ActionError("this account has no Drafts folder yet (sync first)")
+    with archive.transaction():
+        mid = archive.add_message(folder_id, raw, flags=_flags_str(DRAFT_FLAGS))
+        archive.queue_op(account_id, "append", {
+            "folder": info["remote_name"], "message_id": mid,
+            "flags": sorted(DRAFT_FLAGS)})
+    return mid

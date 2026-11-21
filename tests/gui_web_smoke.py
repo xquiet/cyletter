@@ -77,10 +77,11 @@ def context_menu_checks(win, arch, inbox):
     win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
     check("context menu opened", len(menus) == 1)
     top = [c.label() for c in menus[0]._children if not c.isSeparator()]
-    check("context menu entries", top == ["&Move to", "&Copy to", "&Delete"], top)
-    move, copy, delete = [c for c in menus[0]._children if not c.isSeparator()]
+    check("context menu entries",
+          top == ["&Move to", "&Copy to", "&Edit as new", "&Delete"], top)
+    move, copy, _edit, delete = [c for c in menus[0]._children if not c.isSeparator()]
     labels = [c.label() for c in move._children]
-    check("move targets are safe labels", labels == ["R&&D ‹b›"], labels)
+    check("move targets are safe labels", labels == ["Drafts", "R&&D ‹b›"], labels)
 
     pending = win.vm.pending_changes()
     win.handle(pick(copy._children[0]))
@@ -533,6 +534,54 @@ def main():
     win.current_message = None
     win.act_compose("reply")
     check("reply needs a selected message", len(seen) == 1)
+
+    # a stored draft opens in the compose window; sent, it leaves Drafts
+    arch.outbox_delete(item["id"])
+    acc_id = arch.folder_info(inbox)["account_id"]
+    drafts = arch.add_folder(acc_id, "Drafts", special_use="drafts",
+                             remote_name="Drafts")
+    dmid = arch.add_message(drafts, b"From: old@x.org\r\nTo: bob@x.org\r\n"
+                                    b"Subject: wip\r\n\r\nhalf\r\n", uid=1)
+    win.show_folder(inbox)
+    win.show_message(mid2)
+    del seen[:]
+    win.act_compose("edit")
+    check("edit as new keeps the message", seen == [("Second", ["me@x.org"], "home")]
+          and arch.message_location(mid2) is not None, seen)
+    arch.outbox_delete(arch.outbox_items()[0]["id"])
+    win.show_folder(drafts)
+    win.show_message(dmid)
+    del seen[:]
+    win._compose_dialog = lambda draft, name: None
+    win.act_compose("edit")
+    check("cancelled edit keeps the draft", arch.message_location(dmid) is not None)
+    win._compose_dialog = fake_dialog
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_edit})())
+    (item,) = arch.outbox_items()
+    check("draft edited and queued", seen == [("wip", ["bob@x.org"], "home")]
+          and item["mail_from"] == "me@x.org" and item["rcpts"] == ["bob@x.org"], seen)
+    check("sent draft left the Drafts folder", arch.message_location(dmid) is None
+          and win.current_message is None
+          and dmid not in [i.data() for i in win.table._rows])
+    # Save draft: the new copy replaces the one that was opened
+    from espedy.app.gui import SAVED_DRAFT
+    old = arch.add_message(drafts, b"From: old@x.org\r\nSubject: v1\r\n\r\nx\r\n", uid=2)
+    win.show_folder(drafts)
+    win.show_message(old)
+
+    def saving_dialog(draft, account_name):
+        draft.subject = "v2"
+        win.vm.save_draft(draft, account_name)
+        return SAVED_DRAFT
+    win._compose_dialog = saving_dialog
+    win.act_compose("edit")
+    kept = [(r[3], r[1]) for r in arch.list_messages(drafts)]
+    check("saved draft replaces the old one", kept == [("v2", None)]
+          and "draft saved" in win.status.text(), (kept, win.status.text()))
+    check("nothing was queued for sending", len(arch.outbox_items()) == 1)
+    win._compose_dialog = fake_dialog
+    win.show_folder(inbox)
 
     # delayed sending: a held message schedules a sync for when it falls due
     arch.outbox_delete(item["id"])
