@@ -92,7 +92,12 @@ auth disabled). Keep provider quirks in `core/providers/`, never in `imap/`.
 ### 3.5 Local archive (the "pst-inspired" part)
 See `docs/ARCHIVE.md`. Summary: one user-owned local store format that holds
 mail from any account plus local-only folders, portable, inspectable,
-exportable, crash-safe. Under discussion.
+exportable, crash-safe. First step done (2026-11-19): named local archives
+with nested folders beside the accounts, copy of any message into them, and
+export of one to a separate archive file that is always encrypted under its
+own passphrase, import of such a file back into a profile, opening one
+read-only beside the profile, rename and delete, and moving server mail in
+after confirmation (`espedy local ...`, Local menu, tree context menu).
 
 ## 4. Non-functional requirements
 

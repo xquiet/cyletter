@@ -7,15 +7,19 @@ import threading
 import time
 from email.utils import parseaddr
 from dataclasses import dataclass
+from pathlib import Path
 from datetime import datetime, timezone
 
 from espedy.core.mime import (Draft, RenderedMessage, build_message, make_forward,
                               make_reply, render_message)
 from espedy.core.smtp import describe_wait
+from espedy.core.store import local
 from espedy.core.sync import actions
 from espedy.core.textsafe import menu_label, safe_label, strip_controls
 
 LIST_LIMIT = 2000
+SLOT = 1 << 40          # ids of the n-th attached archive file start at n * SLOT
+READ_ONLY = "this archive file is open read-only"
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +29,9 @@ class FolderNode:
     label: str
     folder_id: int | None            # None for account nodes
     children: list
+    account_id: int | None = None
+    kind: str = ""                   # imap or local; attached: from a file
+    slot: int = 0                    # which attached archive file, 0 = profile
 
 
 @dataclass
@@ -56,35 +63,96 @@ def _fmt_date(ts):
 class MailViewModel:
     def __init__(self, archive):
         self.archive = archive
+        self.attached = {}            # slot -> Archive opened read-only
+        self._next_slot = 1
         self.plain_text = False       # HTML is the default view
 
-    def folder_tree(self) -> list[FolderNode]:
+    # -- attached archive files ----------------------------------------------
+    #
+    # An attached file is a second Archive, opened read-only for this session.
+    # Its folder and message ids are shifted by slot * SLOT, so every id the
+    # window holds tells which archive it belongs to (`_at`).
+
+    def _at(self, ident):
+        """``(archive, id inside it, slot)`` for a folder or message id."""
+        slot, inner = divmod(ident, SLOT)
+        if slot == 0:
+            return self.archive, inner, 0
+        arch = self.attached.get(slot)
+        if arch is None:
+            raise actions.ActionError("that archive file is closed")
+        return arch, inner, slot
+
+    def is_read_only(self, ident) -> bool:
+        return ident is not None and ident >= SLOT
+
+    def attach(self, path, passphrase) -> int:
+        """Open an archive file read-only beside the profile; returns its slot."""
+        path = Path(path).resolve()
+        if path == Path(self.archive.path).resolve():
+            raise local.LocalArchiveError("that is the open profile archive")
+        if any(Path(a.path).resolve() == path for a in self.attached.values()):
+            raise local.LocalArchiveError("that file is already open")
+        arch = local.open_readonly(path, passphrase)
+        slot, self._next_slot = self._next_slot, self._next_slot + 1
+        self.attached[slot] = arch
+        log.info("archive file %s attached read-only (slot %d)", path, slot)
+        return slot
+
+    def detach(self, slot):
+        arch = self.attached.pop(slot, None)
+        if arch is not None:
+            arch.close()
+            log.info("archive file in slot %d closed", slot)
+
+    def close_attached(self):
+        for slot in list(self.attached):
+            self.detach(slot)
+
+    # -- tree and list ---------------------------------------------------------
+
+    @staticmethod
+    def _account_nodes(arch, slot):
         roots = []
-        for aid, name, _kind in self.archive.accounts():
+        for aid, name, kind in arch.accounts():
+            if slot:                    # a file from anywhere: nothing as-is
+                kind, clean = "attached", lambda t: safe_label(t, 100)
+                name = "%s [read-only]" % clean(name)
+            else:
+                clean = str
             nodes = {}
-            root = FolderNode(name, None, [])
-            for fid, path, _su, count in self.archive.folder_paths(aid):
+            root = FolderNode(name, None, [], aid, kind, slot)
+            for fid, path, _su, count in arch.folder_paths(aid):
                 parts = path.split("/")
                 parent = root
                 for i, part in enumerate(parts):
                     key = "/".join(parts[:i + 1])
                     if key not in nodes:
-                        node = FolderNode(part, None, [])
+                        node = FolderNode(clean(part), None, [], aid, kind, slot)
                         nodes[key] = node
                         parent.children.append(node)
                     parent = nodes[key]
-                parent.folder_id = fid
+                parent.folder_id = slot * SLOT + fid
                 if count:
-                    parent.label = "%s (%d)" % (parts[-1], count)
+                    parent.label = "%s (%d)" % (clean(parts[-1]), count)
             roots.append(root)
+        return roots
+
+    def folder_tree(self) -> list[FolderNode]:
+        """The profile's accounts and local archives, then the attached files."""
+        roots = self._account_nodes(self.archive, 0)
+        for slot, arch in self.attached.items():
+            roots += self._account_nodes(arch, slot)
         return roots
 
     def messages(self, folder_id) -> tuple[list[MessageRow], bool]:
         """Newest first; second value tells whether the list was truncated."""
-        rows = self.archive.list_messages(folder_id)
+        arch, inner, slot = self._at(folder_id)
+        rows = arch.list_messages(inner)
         truncated = len(rows) > LIST_LIMIT
         rows = rows[-LIST_LIMIT:][::-1]
-        return [MessageRow(mid, "\\Seen" not in (flags or "").split(),
+        base = slot * SLOT
+        return [MessageRow(base + mid, "\\Seen" not in (flags or "").split(),
                            bool(att), _fmt_date(date),
                            parseaddr(sender)[0] or parseaddr(sender)[1] or sender,
                            subject,
@@ -101,44 +169,84 @@ class MailViewModel:
 
     def list_signature(self, folder_id):
         """Compare two of these to tell whether the list needs redrawing."""
-        return self.archive.folder_signature(folder_id)
+        arch, inner, _slot = self._at(folder_id)
+        return arch.folder_signature(inner)
 
     def has_older(self, folder_id) -> bool:
         """Older mail of this folder is still only on the server."""
-        return folder_id is not None and \
+        return folder_id is not None and not self.is_read_only(folder_id) and \
             self.archive.folder_floor(folder_id) is not None
 
     def open_message(self, message_id, mark_read=False) -> RenderedMessage:
-        rendered = render_message(self.archive.raw_message(message_id))
-        if mark_read:
+        arch, inner, slot = self._at(message_id)
+        rendered = render_message(arch.raw_message(inner))
+        if mark_read and not slot:
             actions.mark_read(self.archive, message_id)
         return rendered
 
+    def _writable(self, *idents):
+        if any(self.is_read_only(i) for i in idents):
+            raise actions.ActionError(READ_ONLY)
+
     def set_read(self, message_id, read):
+        self._writable(message_id)
         actions.mark_read(self.archive, message_id, read)
 
     def toggle_flagged(self, message_id):
+        self._writable(message_id)
         loc = self.archive.message_location(message_id)
         flagged = "\\Flagged" in (loc[2] or "").split()
         actions.mark_flagged(self.archive, message_id, not flagged)
 
     def delete(self, message_id) -> str:
+        self._writable(message_id)
         return actions.delete_message(self.archive, message_id)
 
-    def move(self, message_id, folder_id):
-        actions.move_message(self.archive, message_id, folder_id)
+    def move_removes_from_server(self, message_id, folder_id) -> bool:
+        """This move takes the message off its server: ask before doing it."""
+        if self.is_read_only(message_id) or self.is_read_only(folder_id):
+            return False
+        return actions.removes_from_server(self.archive, message_id, folder_id)
+
+    def move(self, message_id, folder_id, remove_from_server=False):
+        """Returns what happened to the server copy when server mail went
+        into a local archive ("trashed", "deleted"), else None."""
+        self._writable(message_id, folder_id)
+        return actions.move_message(self.archive, message_id, folder_id,
+                                    remove_from_server)
 
     def copy(self, message_id, folder_id) -> str:
-        return actions.copy_message(self.archive, message_id, folder_id)
+        self._writable(folder_id)
+        arch, inner, slot = self._at(message_id)
+        if not slot:
+            return actions.copy_message(self.archive, message_id, folder_id)
+        # out of an attached file: only into a local archive of the profile
+        dest = self.archive.folder_info(folder_id)
+        if dest is None or dest["kind"] != "local":
+            raise actions.ActionError(
+                "mail from an archive file can only be copied to a local archive")
+        loc = arch.message_location(inner)
+        if loc is None:
+            raise actions.ActionError("no such message: %s" % message_id)
+        self.archive.add_message(folder_id, arch.raw_message(inner),
+                                 flags=local.clean_flags(loc[2]))
+        return "copied"
 
-    def folder_targets(self, message_id) -> list[tuple[int, str]]:
+    def folder_targets(self, message_id, verb="move") -> list[tuple[int, str]]:
         """Folders a message can be moved or copied to: ``[(folder_id, label)]``.
 
-        Only the message's own account (moving across accounts is not
-        supported), without its current folder, in tree order. Labels are the
-        full folder path, made safe for a label and with '&' doubled so menus
-        do not take it for a mnemonic.
+        The message's own account without its current folder, in tree order,
+        then the folders of the (other) local archives, labelled
+        ``archive/path``. A message of an attached, read-only file can only be
+        copied, and only to local archives. Labels are made safe for a label
+        and have '&' doubled so menus do not take it for a mnemonic.
         """
+        if self.is_read_only(message_id):
+            if verb != "copy":
+                return []
+            return [(fid, menu_label("%s/%s" % (name, path)))
+                    for aid, name in local.local_archives(self.archive)
+                    for fid, path, _su, _count in self.archive.folder_paths(aid)]
         loc = self.archive.message_location(message_id)
         if loc is None:
             return []
@@ -151,7 +259,72 @@ class MailViewModel:
                     self.archive.folder_info(fid)["remote_name"] is None:
                 continue
             out.append((fid, menu_label(path)))
+        for aid, name in local.local_archives(self.archive):
+            if aid == info["account_id"]:
+                continue
+            for fid, path, _su, _count in self.archive.folder_paths(aid):
+                out.append((fid, menu_label("%s/%s" % (name, path))))
         return out
+
+    # -- local archives ------------------------------------------------------
+
+    def create_local_archive(self, name) -> int:
+        return local.create(self.archive, name)
+
+    def add_local_folder(self, node: FolderNode, name) -> int:
+        """Add a folder below *node*, a local archive or one of its folders."""
+        if node is None or node.kind != "local":
+            raise local.LocalArchiveError(
+                "select a local archive or one of its folders first")
+        return local.add_folder(self.archive, node.account_id, name,
+                                parent_id=node.folder_id)
+
+    def local_archive_name(self, node: FolderNode):
+        """Name of the local archive *node* belongs to, else None."""
+        if node is None or node.kind != "local":
+            return None
+        return dict(local.local_archives(self.archive)).get(node.account_id)
+
+    def _local_node(self, node):
+        if self.local_archive_name(node) is None:
+            raise local.LocalArchiveError(
+                "select a local archive or one of its folders first")
+        return node
+
+    def node_contents(self, node: FolderNode):
+        """``(folders, messages)`` that deleting *node* would remove."""
+        node = self._local_node(node)
+        if node.folder_id is None:
+            return local.contents(self.archive, account_id=node.account_id)
+        return local.contents(self.archive, folder_id=node.folder_id)
+
+    def node_folder_ids(self, node: FolderNode) -> set:
+        """Ids of the folders deleting *node* would remove."""
+        node = self._local_node(node)
+        if node.folder_id is None:
+            return {f[0] for f in self.archive.folders(node.account_id)}
+        return set(self.archive.folder_subtree(node.folder_id))
+
+    def rename_node(self, node: FolderNode, name) -> str:
+        """Rename a local archive (its root node) or one of its folders."""
+        node = self._local_node(node)
+        if node.folder_id is None:
+            return local.rename(self.archive, node.account_id, name)
+        return local.rename_folder(self.archive, node.folder_id, name)
+
+    def delete_node(self, node: FolderNode):
+        """Delete a local archive or folder for good; ``(folders, messages)``."""
+        node = self._local_node(node)
+        if node.folder_id is None:
+            return local.delete(self.archive, node.account_id)
+        return local.delete_folder(self.archive, node.folder_id)
+
+    def node_name(self, node: FolderNode) -> str:
+        """Current name of a local archive or folder node (no message count)."""
+        node = self._local_node(node)
+        if node.folder_id is None:
+            return self.local_archive_name(node)
+        return self.archive.folder_info(node.folder_id)["name"]
 
     # -- attachments ---------------------------------------------------------
 
@@ -167,7 +340,8 @@ class MailViewModel:
         sender = account_cfg.sender_address()
         if kind == "new" or message_id is None:
             return Draft(from_addr=sender)
-        original = render_message(self.archive.raw_message(message_id))
+        arch, inner, _slot = self._at(message_id)
+        original = render_message(arch.raw_message(inner))
         if kind == "forward":
             return make_forward(original, sender)
         return make_reply(original, sender, reply_all=(kind == "replyall"),

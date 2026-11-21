@@ -22,7 +22,7 @@ from . import about, logsetup
 from .config import (LOG_LEVELS, MAX_SEND_DELAY, ConfigError, Preferences,
                      load_accounts, load_preferences, save_preferences)
 from .logsetup import register_secret, run_async, wire_trace
-from .viewmodel import EventGuard, MailViewModel, SyncRunner
+from .viewmodel import SLOT, EventGuard, MailViewModel, SyncRunner
 
 _log = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ class MainWindow:
         self.current_rendered = None
         self._shown = None              # (folder id, list signature) on screen
         self._live_at = 0.0
-        self.ctx_actions = {}           # id(menu item) -> (verb, folder id)
+        self.ctx_actions = {}           # id(menu item) -> what to call
         self.ctx_root = None            # keeps those menu items alive
         self.ctx_message = None         # message the open context menu is about
         self._build()
@@ -91,6 +91,21 @@ class MainWindow:
         self.mi_prefs = bar.addItem(file_menu, "&Preferences...",
                                     icon_name="preferences-system")
         self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
+        loc_menu = bar.addMenu("&Local")
+        self.mi_newlocal = bar.addItem(loc_menu, "New local &archive...",
+                                       icon_name="folder-new")
+        self.mi_newfolder = bar.addItem(loc_menu, "New &folder...",
+                                        icon_name="folder-new")
+        self.mi_rename = bar.addItem(loc_menu, "&Rename...", icon_name="edit-rename")
+        self.mi_dellocal = bar.addItem(loc_menu, "&Delete...", icon_name="edit-delete")
+        self.mi_export = bar.addItem(loc_menu, "&Export to a file...",
+                                     icon_name="document-export")
+        self.mi_import = bar.addItem(loc_menu, "&Import from a file...",
+                                     icon_name="document-import")
+        self.mi_attach = bar.addItem(loc_menu, "&Open archive file (read-only)...",
+                                     icon_name="document-open")
+        self.mi_detach = bar.addItem(loc_menu, "&Close archive file",
+                                     icon_name="document-close")
         msg_menu = bar.addMenu("&Message")
         self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
         self.mi_read = bar.addItem(msg_menu, "Mark as &read", icon_name="mail-mark-read")
@@ -128,6 +143,7 @@ class MainWindow:
             and hasattr(yui.YEventReason, "ContextMenuActivated"))
         if self.has_context_menu:
             self.table.setNotifyContextMenu(True)
+            self.tree.setNotifyContextMenu(True)
         more = f.createHBox(top)
         self.btn_older = f.createPushButton(
             more, "Load %d o&lder messages" % WINDOW)
@@ -167,10 +183,14 @@ class MainWindow:
         from manatools.aui.yui_common import YTreeItem
         self.tree.deleteAllItems()
         self.tree_items = {}
+        self.tree_nodes = {}            # id(tree item) -> FolderNode
+        self._tree_keep = []            # keeps those ids from being reused
 
         def add(node, parent):
             item = YTreeItem(node.label, parent=parent, is_open=True)
             item.setData(node.folder_id)
+            self.tree_nodes[id(item)] = node
+            self._tree_keep.append(item)
             if node.folder_id is not None:
                 self.tree_items[node.folder_id] = item
             for child in node.children:
@@ -293,15 +313,20 @@ class MainWindow:
 
     # -- popups ------------------------------------------------------------
 
-    def _popup(self, message, ok="&OK", cancel="&Cancel", password=False):
-        """cancel=None makes an information box with a single button."""
-        """Return the entered text (password) / True (confirm) or None."""
+    def _popup(self, message, ok="&OK", cancel="&Cancel", password=False,
+               label=None):
+        """cancel=None makes an information box with a single button.
+        *label* adds an input field (hidden input with *password*).
+        Return the entered text (field) / True (confirm) or None."""
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         for line in str(message).split("\n"):
             f.createLabel(box, safe_label(line, 500))
-        field = f.createInputField(box, "Passphrase", password_mode=True) if password else None
+        if label is None and password:
+            label = "Passphrase"
+        field = f.createInputField(box, label, password_mode=password) \
+            if label is not None else None
         row = f.createHBox(box)
         b_ok = f.createPushButton(row, ok)
         b_cancel = f.createPushButton(row, cancel) if cancel else None
@@ -430,6 +455,255 @@ class MainWindow:
             self.set_status("account %s added" % cfg.name)
             self.sync_requested = self.auto_sync
             return
+
+    # -- local archives ----------------------------------------------------
+
+    def selected_node(self):
+        """The view-model node of the selected tree row, or None."""
+        sel = self.tree.selectedItem()
+        return self.tree_nodes.get(id(sel)) if sel is not None else None
+
+    def _not_an_account_name(self, name):
+        if any(a.name.casefold() == name.casefold()
+               for a in load_accounts(self.app.paths.config_file)):
+            raise CliError("an account already has this name")
+
+    def _forget_folder(self):
+        """The folder on screen is gone: empty the list and the reader."""
+        self.current_folder = None
+        self._shown = None
+        self.table.deleteAllItems()
+        self.btn_older.setEnabled(False)
+        self.clear_reader()
+
+    def _reselect(self):
+        """Redraw the tree and select the folder on screen again."""
+        self.reload_tree()
+        if self.current_folder in self.tree_items:
+            self.tree.selectItem(self.tree_items[self.current_folder])
+
+    def act_rename_local(self):
+        node = self.selected_node()
+        try:
+            old = self.vm.node_name(node)
+        except Exception as exc:
+            self.set_status(str(exc))
+            return
+        name = self._popup("New name for %s\n(letters, digits, spaces and - _ .)"
+                           % old, "&Rename", label="Name")
+        if name is None:
+            return
+        try:
+            if node.folder_id is None:
+                self._not_an_account_name(name)
+            self.vm.rename_node(node, name)
+        except Exception as exc:
+            self.set_status("cannot rename: %s" % exc)
+            return
+        self._reselect()
+        self.set_status("%s renamed to %s" % (old, name))
+
+    def act_delete_local(self):
+        """Delete a local archive or folder after showing what goes with it."""
+        node = self.selected_node()
+        try:
+            name = self.vm.node_name(node)
+            folders, messages = self.vm.node_contents(node)
+        except Exception as exc:
+            self.set_status(str(exc))
+            return
+        if node.folder_id is None:
+            what = "the local archive %s with its %d folder(s)" % (name, folders)
+        elif folders > 1:
+            what = "the folder %s with its %d subfolder(s)" % (name, folders - 1)
+        else:
+            what = "the folder %s" % name
+        if not self._popup("Delete %s and %d message(s)?\nThis mail is only "
+                           "here: it cannot be brought back." % (what, messages),
+                           "&Delete"):
+            return
+        gone = self.current_folder in self.vm.node_folder_ids(node)
+        try:
+            self.vm.delete_node(node)
+        except Exception as exc:
+            self.set_status("cannot delete: %s" % exc)
+            return
+        _log.info("local %s deleted: %d message(s)",
+                  "archive" if node.folder_id is None else "folder", messages)
+        if gone:
+            self._forget_folder()
+        self._reselect()
+        self.set_status("%s deleted, %d message(s) removed" % (name, messages))
+
+    def act_attach_archive(self):
+        """Show an archive file in the tree, read-only, until it is closed
+        or espedy quits. Nothing is copied into the profile."""
+        path = self.ui.app().askForExistingFile("", "*.espedy", "Open archive file")
+        if not path:
+            return
+        pw = self._popup("Passphrase of the archive file", "&Open", password=True)
+        if pw is None:
+            return
+        register_secret(pw)
+        try:
+            self.vm.attach(path, pw)
+        except Exception as exc:
+            _log.warning("archive file not opened: %s", type(exc).__name__)
+            self.set_status("cannot open the archive file: %s" % exc)
+            return
+        self._reselect()
+        self.set_status("%s opened read-only" % path)
+
+    def act_detach_archive(self):
+        node = self.selected_node()
+        if node is None or not node.slot:
+            self.set_status("select an opened archive file first")
+            return
+        if self.current_folder is not None and \
+                self.current_folder // SLOT == node.slot:
+            self._forget_folder()
+        self.vm.detach(node.slot)
+        self._reselect()
+        self.set_status("archive file closed")
+
+    def open_tree_menu(self):
+        """Right-click on a tree row: what can be done with that node."""
+        from manatools.aui.yui_common import YMenuItem
+        node = self.selected_node()
+        root = YMenuItem("folders", is_menu=True)
+        actions = {}
+
+        def add(label, icon, fn):
+            actions[id(root.addItem(label, icon_name=icon))] = fn
+        if node is not None and node.slot:
+            add("&Close archive file", "document-close", self.act_detach_archive)
+        elif node is not None and node.kind == "local":
+            add("New &folder...", "folder-new", self.act_new_local_folder)
+            add("&Rename...", "edit-rename", self.act_rename_local)
+            if node.folder_id is None:
+                add("&Export to a file...", "document-export",
+                    self.act_export_local_archive)
+            add("&Delete...", "edit-delete", self.act_delete_local)
+        else:
+            add("New local &archive...", "folder-new", self.act_new_local_archive)
+            add("&Import from a file...", "document-import",
+                self.act_import_local_archive)
+            add("&Open archive file (read-only)...", "document-open",
+                self.act_attach_archive)
+        self.ctx_root, self.ctx_actions, self.ctx_message = root, actions, None
+        if not self.ui.app().openContextMenu(root):
+            self.ctx_actions = {}
+
+    def act_new_local_archive(self):
+        name = self._popup("Name of the new local archive\n"
+                           "(letters, digits, spaces and - _ .)", "&Create",
+                           label="Name")
+        if name is None:
+            return
+        try:
+            self._not_an_account_name(name)
+            self.vm.create_local_archive(name)
+        except Exception as exc:
+            self.set_status("cannot create the local archive: %s" % exc)
+            return
+        _log.info("local archive created")
+        self.reload_tree()
+        self.set_status("local archive %s created" % name)
+
+    def act_new_local_folder(self):
+        node = self.selected_node()
+        if self.vm.local_archive_name(node) is None:
+            self.set_status("select a local archive or one of its folders first")
+            return
+        name = self._popup("Name of the new folder\n"
+                           "(letters, digits, spaces and - _ .)", "&Create",
+                           label="Name")
+        if name is None:
+            return
+        try:
+            fid = self.vm.add_local_folder(node, name)
+        except Exception as exc:
+            self.set_status("cannot create the folder: %s" % exc)
+            return
+        self.reload_tree()
+        if fid in self.tree_items:
+            self.tree.selectItem(self.tree_items[fid])
+        self.show_folder(fid)
+        self.set_status("folder %s created" % name)
+
+    def act_export_local_archive(self):
+        """Write the selected local archive to a new file with its own
+        passphrase, asked twice; there is no unencrypted export."""
+        from espedy.core.store import local
+        name = self.vm.local_archive_name(self.selected_node())
+        if name is None:
+            self.set_status("select a local archive or one of its folders first")
+            return
+        path = self.ui.app().askForSaveFileName(name + ".espedy", "*.espedy",
+                                                "Export local archive")
+        if not path:
+            return
+        note = ""
+        while True:
+            pw = self._popup(
+                "Passphrase for the exported archive (at least %d characters).\n"
+                "It is not stored anywhere: without it the file cannot be "
+                "opened.%s" % (local.MIN_PASSPHRASE, note),
+                "&Next", password=True)
+            if pw is None:
+                return
+            register_secret(pw)
+            try:
+                local.check_passphrase(pw, name)
+            except local.WeakPassphrase as exc:
+                note = "\n\n%s" % exc
+                continue
+            again = self._popup("Repeat the passphrase", "&Export", password=True)
+            if again is None:
+                return
+            if again == pw:
+                break
+            note = "\n\nThe passphrases differ."
+        done, exc = self._run_blocking(
+            "Exporting %s..." % name,
+            lambda cancel, log: self._quiet_app(log).local_export(name, path, pw))
+        if exc is not None:
+            self.set_status("export failed: %s" % exc)
+            return
+        self.set_status("exported %d message(s) in %d folder(s) to %s" % (
+            done.messages, done.folders, done.path))
+
+    def act_import_local_archive(self):
+        """Add the local archive(s) of an exported file; a name already in
+        use here is asked again instead of failing."""
+        from espedy.core.store import local
+        path = self.ui.app().askForExistingFile("", "*.espedy",
+                                                "Import local archive")
+        if not path:
+            return
+        pw = self._popup("Passphrase of the archive file", "&Import", password=True)
+        if pw is None:
+            return
+        register_secret(pw)
+        name = None
+        while True:
+            done, exc = self._run_blocking(
+                "Importing...",
+                lambda cancel, log: self._quiet_app(log).local_import(path, name, pw))
+            if not isinstance(exc, local.NameTaken):
+                break
+            name = self._popup("%s\nName to give the imported archive\n"
+                               "(letters, digits, spaces and - _ .)" % exc,
+                               "&Import", label="Name")
+            if name is None:
+                return
+        if exc is not None:
+            self.set_status("import failed: %s" % exc)
+            return
+        self.reload_tree()
+        self.set_status("imported %s: %d message(s) in %d folder(s)" % (
+            ", ".join(d.path for d in done), sum(d.messages for d in done),
+            sum(d.folders for d in done)))
 
     def _account_dialog(self, form, error=""):
         """Show the setup form; return a validated AccountForm or None."""
@@ -623,6 +897,9 @@ class MainWindow:
             self.set_status("select a message first")
             return
         _log.info("message %d: %s", mid, verb)
+        if verb != "copy" and self.vm.is_read_only(mid):
+            self.set_status("this archive file is open read-only")
+            return
         try:
             if verb == "unread":
                 self.vm.set_read(mid, False)
@@ -637,11 +914,24 @@ class MainWindow:
                 self._forget(mid)
                 return self.after_change("message %s" % outcome)
             elif verb == "move":
-                self.vm.move(mid, folder_id)
+                off_server = self.vm.move_removes_from_server(mid, folder_id)
+                if off_server and not self._popup(
+                        "Move this message into the local archive?\n"
+                        "It is removed from the server at the next sync (it "
+                        "goes to the\nserver's Trash when the account has "
+                        "one). The only copy you keep is the local one.",
+                        "&Move"):
+                    return
+                outcome = self.vm.move(mid, folder_id, remove_from_server=off_server)
                 self._forget(mid)
-                return self.after_change("message moved")
+                self._reselect()
+                return self.after_change(
+                    "message moved" if not off_server else
+                    "message moved; server copy %s" % outcome)
             elif verb == "copy":
                 outcome = self.vm.copy(mid, folder_id)
+                if outcome == "copied":         # a local folder grew: new count
+                    self._reselect()
                 return self.after_change("message copied" if outcome == "copied"
                                          else "copy queued")
         except Exception as exc:        # ActionError and friends: show, keep running
@@ -656,24 +946,26 @@ class MainWindow:
             self.clear_reader()
 
     def open_message_menu(self):
-        """Right-click on a list row: Move to, Copy to, Delete."""
+        """Right-click on a list row: Move to, Copy to, Edit, Delete."""
         from manatools.aui.yui_common import YMenuItem
         sel = self.table.selectedItem()
         mid = sel.data() if sel is not None else None
         if mid is None:
             return
-        targets = self.vm.folder_targets(mid)
         root = YMenuItem("message", is_menu=True)
         actions = {}
         for verb, label, icon in (("move", "&Move to", "go-jump"),
                                   ("copy", "&Copy to", "edit-copy")):
             sub = root.addMenu(label, icon_name=icon)
+            targets = self.vm.folder_targets(mid, verb)
             for fid, path in targets:
-                actions[id(sub.addItem(path))] = (verb, fid)
+                actions[id(sub.addItem(path))] = \
+                    lambda verb=verb, fid=fid: self.act_on_message(verb, mid, fid)
             if not targets:
                 sub.addItem("(no other folder)").setEnabled(False)
         root.addSeparator()
-        actions[id(root.addItem("&Delete", icon_name="edit-delete"))] = ("delete", None)
+        actions[id(root.addItem("&Delete", icon_name="edit-delete"))] = \
+            lambda: self.act_on_message("delete", mid)
         self.ctx_root, self.ctx_actions, self.ctx_message = root, actions, mid
         if not self.ui.app().openContextMenu(root):
             self.ctx_actions = {}
@@ -681,12 +973,10 @@ class MainWindow:
     def context_pick(self, item):
         """A context menu entry was picked; False if it is not one of ours."""
         picked = self.ctx_actions.get(id(item))
-        mid = self.ctx_message
         self.ctx_root, self.ctx_actions, self.ctx_message = None, {}, None
         if picked is None:
             return False
-        verb, fid = picked
-        self.act_on_message(verb, mid, fid)
+        picked()
         return True
 
     # -- composing ---------------------------------------------------------
@@ -698,7 +988,8 @@ class MainWindow:
                     if a.can_send]
         if not accounts:
             return None
-        if self.current_folder is not None:
+        if self.current_folder is not None and \
+                not self.vm.is_read_only(self.current_folder):
             info = self.vm.archive.folder_info(self.current_folder)
             if info is not None:
                 names = {aid: name for aid, name, _k in self.vm.archive.accounts()}
@@ -1008,6 +1299,22 @@ class MainWindow:
                 self.start_sync()
             elif item is self.mi_addacc:
                 self.act_add_account()
+            elif item is self.mi_newlocal:
+                self.act_new_local_archive()
+            elif item is self.mi_newfolder:
+                self.act_new_local_folder()
+            elif item is self.mi_export:
+                self.act_export_local_archive()
+            elif item is self.mi_import:
+                self.act_import_local_archive()
+            elif item is self.mi_rename:
+                self.act_rename_local()
+            elif item is self.mi_dellocal:
+                self.act_delete_local()
+            elif item is self.mi_attach:
+                self.act_attach_archive()
+            elif item is self.mi_detach:
+                self.act_detach_archive()
             elif item is self.mi_prefs:
                 self.preferences_dialog()
             elif item is self.mi_outbox:
@@ -1041,16 +1348,19 @@ class MainWindow:
                 self.act_compose("forward")
         elif et == yui.YEventType.WidgetEvent:
             w = ev.widget()
-            if w == self.tree:
+            if w in (self.tree, self.table) and self.has_context_menu and \
+                    ev.reason() == yui.YEventReason.ContextMenuCancelled:
+                self.ctx_root, self.ctx_actions, self.ctx_message = None, {}, None
+            elif w == self.tree and self.has_context_menu and \
+                    ev.reason() == yui.YEventReason.ContextMenuActivated:
+                self.open_tree_menu()
+            elif w == self.tree:
                 sel = self.tree.selectedItem()
                 if sel is not None and sel.data() is not None:
                     self.show_folder(sel.data())
             elif w == self.table and self.has_context_menu and \
                     ev.reason() == yui.YEventReason.ContextMenuActivated:
                 self.open_message_menu()
-            elif w == self.table and self.has_context_menu and \
-                    ev.reason() == yui.YEventReason.ContextMenuCancelled:
-                self.ctx_root, self.ctx_actions, self.ctx_message = None, {}, None
             elif w == self.table:
                 sel = self.table.selectedItem()
                 if sel is not None and sel.data() is not None:
@@ -1089,6 +1399,7 @@ class MainWindow:
             if not guard(self.handle, self.dlg.waitForEvent(500)):
                 break
         _log.info("main window closed")
+        self.vm.close_attached()
         self.dlg.destroy()
         self.temp.cleanup()
 
@@ -1151,6 +1462,10 @@ class MainWindowPrompt:
         row = f.createHBox(box)
         ok = f.createPushButton(row, "&OK")
         cancel = f.createPushButton(row, "&Cancel")
+        # Enter unlocks: the first window must not need the mouse. Through the
+        # button, not dlg.setDefaultButton(): the web backend only marks the
+        # button (and so binds Enter) from setDefault().
+        ok.setDefault(True)
         value = None
         while True:
             ev = dlg.waitForEvent()

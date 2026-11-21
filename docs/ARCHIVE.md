@@ -157,6 +157,62 @@ sync never fetches below it, "load older" lowers it. NULL means nothing
 older was left on the server, which is what version 2 folders get (they were
 mirrored in full).
 
+### Local archives (2026-11-19, first step)
+
+Code: `espedy/core/store/local.py`. A local archive is an `account` row of
+kind `local` in the profile archive, built with the same calls as the mirror
+of an IMAP account (`add_account`, `add_folder`, `add_message`). It shows in
+the folder tree beside the accounts, has nested folders, no sync fields, and
+nothing in it is ever queued for a server.
+
+- **Names** of local archives and their folders are *simple*: 1 to 64
+  letters, digits, spaces and `- _ .`, starting with a letter or digit, not
+  ending with a space or dot (`check_name`, NFC-normalised). Archive names
+  are unique among all accounts and folder names among siblings, whatever
+  the letter case. Folders nest at most 16 deep.
+- **Filling**: any message can be *copied* into a local folder (bytes and
+  flags; the server keeps its message). Local mail moves freely between local
+  folders and local archives. *Moving* server mail into a local archive
+  stores the bytes locally and deletes on the server like a normal delete
+  (the account's Trash when it has one, else expunge), queued in the same
+  transaction. `actions.move_message` refuses it with `ServerRemovalNeeded`
+  unless the caller passes `remove_from_server=True`: the GUI asks first, on
+  the command line typing `espedy move` is the confirmation.
+- **Rename and delete** (`local.rename`, `rename_folder`, `delete`,
+  `delete_folder`): local archives and their folders only, never an account
+  or a mirrored folder. Delete takes the subtree and its mail and cannot be
+  undone, so the GUI shows the counts and asks, and the CLI needs `--yes`.
+- **Export** (`local.export`): one local archive, folders and mail, goes to a
+  new archive file of the identical format (`role = user`, `name` = the
+  archive name) that `Archive.open` reads. The file is always encrypted
+  under its own passphrase, which is asked twice, never stored, and must have
+  at least 12 characters, 5 of them different, and not be the archive name
+  (`check_passphrase`). There is no unencrypted export. An existing file is
+  never replaced and a failed export leaves no file.
+
+- **Import** (`local.import_file`): the local archives of an exported file
+  (opened with its own passphrase) are added to the profile, in one
+  transaction. The file is treated as foreign input: archive and folder
+  names must pass `check_name`, duplicates and trees deeper than 16 are
+  refused, flags are filtered. A name already in use here is refused; the
+  archive can come in under another name (`--name`, asked in the GUI).
+
+- **Open read-only** (`local.open_readonly`, `Archive.open(readonly=True)`):
+  an archive file is opened with SQLite `mode=ro` plus `query_only`, so no
+  call can change it, and one of another format version is refused, not
+  upgraded. The GUI shows its accounts in the tree as `name [read-only]`
+  until the file is closed or espedy quits (nothing is remembered, the
+  passphrase is asked each time); its mail can be read, quoted in a reply
+  and copied into a local archive, nothing else. In the view model its
+  folder and message ids are shifted by `slot * SLOT`. Names from the file
+  go through `safe_label`. `espedy local inspect FILE` is the CLI form.
+  Exports leave WAL mode (`make_portable`), so a read-only open creates no
+  `-wal`/`-shm` files beside them; other archives (a profile) do get them.
+
+Not done yet: export of a folder or a selection, search inside an attached
+file, drag and drop, mbox/Maildir/eml (if added, it needs its own decision: those
+formats are plain text).
+
 **Finding:** Mageia's `sqlcipher`/`python3-sqlcipher3` is built **without
 FTS3/FTS4/FTS5** (`no such module: fts5`). The store detects this and falls
 back to LIKE over subject/sender/recipients/preview. Full-text body search

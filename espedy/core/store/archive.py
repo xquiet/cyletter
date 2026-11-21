@@ -8,6 +8,7 @@ import time
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher
 
@@ -60,8 +61,9 @@ def _raw_key_pragma(key: bytes, salt: bytes | None = None) -> str:
 class Archive:
     """Open handle on an encrypted archive file. Single writer."""
 
-    def __init__(self, path, conn, key, salt):
+    def __init__(self, path, conn, key, salt, readonly=False):
         self.path = Path(path)
+        self.readonly = readonly
         self._conn = conn
         self._key = key
         self._salt = salt
@@ -115,7 +117,9 @@ class Archive:
         return arch
 
     @classmethod
-    def open(cls, path, passphrase):
+    def open(cls, path, passphrase, readonly=False):
+        """*readonly*: nothing in the file can change, so one of an older
+        format is refused instead of being upgraded."""
         path = Path(path)
         with open(path, "rb") as fh:
             salt = fh.read(kdf.SALT_BYTES)
@@ -123,7 +127,11 @@ class Archive:
             raise ArchiveError("not an espedy archive: %s" % path)
         for profile, params in kdf.KDF_PROFILES.items():
             key = kdf.derive_key(passphrase, salt, params)
-            conn = sqlcipher.connect(str(path))
+            if readonly:
+                conn = sqlcipher.connect(
+                    "file:%s?mode=ro" % quote(str(path.resolve())), uri=True)
+            else:
+                conn = sqlcipher.connect(str(path))
             try:
                 conn.execute("PRAGMA key = \"%s\"" % _raw_key_pragma(key))
                 conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
@@ -132,11 +140,19 @@ class Archive:
                 continue
             conn.execute("PRAGMA foreign_keys = ON")
             try:
-                cls._upgrade(conn)
+                if readonly:
+                    conn.execute("PRAGMA query_only = ON")
+                    version = conn.execute("PRAGMA user_version").fetchone()[0]
+                    if version != schema.SCHEMA_VERSION:
+                        raise ArchiveError(
+                            "archive format %d cannot be opened read-only by "
+                            "this espedy (%d)" % (version, schema.SCHEMA_VERSION))
+                else:
+                    cls._upgrade(conn)
             except Exception:
                 conn.close()
                 raise
-            arch = cls(path, conn, key, salt)
+            arch = cls(path, conn, key, salt, readonly)
             log.info("opened archive %s (format %d, KDF profile %d, FTS5 %s)", path,
                      schema.SCHEMA_VERSION, profile, "yes" if arch.has_fts else "no")
             return arch
@@ -163,6 +179,13 @@ class Archive:
             conn.execute("UPDATE meta SET value = ? WHERE key = 'format_version'",
                          (str(version),))
             conn.execute("PRAGMA user_version = %d" % version)
+
+    def make_portable(self):
+        """Leave WAL mode: the file then stands alone, and a read-only open
+        needs no ``-wal``/``-shm`` companions beside it. For files that are
+        written once and handed around (exports)."""
+        self._conn.commit()
+        self._conn.execute("PRAGMA journal_mode = DELETE").fetchone()
 
     def close(self):
         if self._conn is not None:
@@ -237,6 +260,43 @@ class Archive:
                 "remote_name) VALUES (?, ?, ?, ?, ?)",
                 (account_id, parent_id, name, special_use, remote_name))
         return cur.lastrowid
+
+    def rename_account(self, account_id, name):
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE account SET name = ? WHERE id = ?", (name, account_id))
+
+    def delete_account(self, account_id):
+        """Remove an account with its folders, mail, queue and outbox."""
+        with self.transaction():
+            if self.has_fts:
+                self._conn.execute(
+                    "DELETE FROM message_fts WHERE rowid IN (SELECT m.id FROM "
+                    "message m JOIN folder f ON f.id = m.folder_id "
+                    "WHERE f.account_id = ?)", (account_id,))
+            self._conn.execute("DELETE FROM account WHERE id = ?", (account_id,))
+
+    def rename_folder(self, folder_id, name):
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE folder SET name = ? WHERE id = ?", (name, folder_id))
+
+    def folder_subtree(self, folder_id):
+        """Ids of a folder and every folder below it."""
+        return [r[0] for r in self._conn.execute(
+            "WITH RECURSIVE sub(id) AS (SELECT id FROM folder WHERE id = ? "
+            "UNION SELECT f.id FROM folder f JOIN sub ON f.parent_id = sub.id) "
+            "SELECT id FROM sub", (folder_id,))]
+
+    def delete_folder(self, folder_id):
+        """Remove a folder, the folders below it and all their mail."""
+        with self.transaction():
+            for fid in self.folder_subtree(folder_id):
+                self.clear_folder(fid)
+            self._conn.execute("DELETE FROM folder WHERE id = ?", (folder_id,))
+
+    def count_messages(self, folder_ids):
+        return sum(self.folder_signature(fid)[0] for fid in folder_ids)
 
     def folder_by_remote(self, account_id, remote_name):
         row = self._conn.execute(

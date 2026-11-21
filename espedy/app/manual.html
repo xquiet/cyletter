@@ -54,6 +54,36 @@ releases one, <b>Cancel sending</b> removes it.</p>
 <p>A message the server accepted is never sent twice. A copy goes to the Sent folder
 on the server.</p>
 
+<h2>Local archives</h2>
+<p>A local archive is a set of folders kept only on this computer, shown in the
+folder tree beside your accounts. Nothing in it is sent to a server.</p>
+<ul>
+<li>Everything is in the <b>Local</b> menu, and in the menu that opens with a
+right-click on the folder tree.</li>
+<li><b>New local archive</b> adds one. Names use letters, digits, spaces and
+<code>- _ .</code> only.</li>
+<li>Select the archive or one of its folders, then <b>New folder</b> adds a
+folder inside it. Folders can hold folders. <b>Rename</b> and <b>Delete</b>
+work on the selected archive or folder; a delete removes the mail in it for
+good and asks first.</li>
+<li>Right-click a message and choose <b>Copy to</b> to keep a copy in a local
+folder. The original stays on the server.</li>
+<li><b>Move to</b> a local folder takes the message off the server: espedy asks
+first, then removes it there at the next sync (it goes to the server's Trash
+when the account has one).</li>
+<li><b>Export to a file</b> writes the selected archive to a file
+you can move or back up. The file is always encrypted: you choose a passphrase
+of at least 12 characters for it. espedy does not store that passphrase, and
+without it the file cannot be opened.</li>
+<li><b>Import from a file</b> adds the archive of such a file to this profile.
+It asks for the passphrase of the file, and for another name if the archive's
+name is already used here.</li>
+<li><b>Open archive file (read-only)</b> shows such a file in the folder tree
+without importing it. You can read its mail and copy messages into a local
+archive, but nothing in the file changes. It stays until you choose <b>Close
+archive file</b> or quit.</li>
+</ul>
+
 <h2>Synchronising</h2>
 <p><b>File &gt; Sync now</b> synchronises all accounts. espedy also starts a
 synchronisation by itself after you add an account, change or send a message,
@@ -80,6 +110,11 @@ subjects, addresses or message text, so you can attach it to a bug report.</p>
 <li><code>espedy outbox</code>: see waiting mail; <code>send-now</code>,
 <code>retry</code> and <code>delete</code> act on one.</li>
 <li><code>espedy older FOLDER</code>: download older messages.</li>
+<li><code>espedy local create NAME</code>, <code>espedy local mkdir NAME PATH</code>,
+<code>espedy copy ID FOLDER</code>, <code>espedy local export NAME FILE</code>,
+<code>espedy local import FILE</code>, <code>espedy local inspect FILE</code>,
+<code>espedy local rename</code>, <code>espedy local delete</code>: local
+archives.</li>
 <li><code>espedy settings</code>: show or change preferences.</li>
 </ul>
 <p><code>espedy --help</code> and <code>espedy COMMAND --help</code> list every

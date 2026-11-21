@@ -19,7 +19,7 @@ import espedy
 from espedy.core.oauth import OAuthError
 from espedy.core.imap import ImapClient, ImapCommandError, ImapError, utf7
 from espedy.core.textsafe import strip_controls
-from espedy.core.store import Archive, ArchiveError, WrongPassphrase
+from espedy.core.store import Archive, ArchiveError, WrongPassphrase, local
 from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
                               make_reply, render_message)
 from espedy.core.smtp import SmtpError, SmtpSender, describe_wait, send_outbox
@@ -94,6 +94,9 @@ class App:
         if cfg.auth == "oauth2" and tokens is None:
             tokens = self._oauth_signin(cfg, client_secret)      # nothing saved on failure
         with self.open_archive() as arch:
+            if any(kind == "local" and name.casefold() == cfg.name.casefold()
+                   for _aid, name, kind in arch.accounts()):
+                raise CliError("a local archive already has this name: %s" % cfg.name)
             arch.add_account(cfg.name, "imap")
         if cfg.auth == "oauth2":
             self._save_oauth(cfg, tokens, client_secret)
@@ -363,11 +366,131 @@ class App:
             elif what == "delete":
                 self.out(actions.delete_message(arch, message_id))
             elif what == "move":
-                actions.move_message(arch, message_id,
-                                     self._resolve_folder(arch, folder))
+                # asking for the move on the command line is the confirmation
+                outcome = actions.move_message(
+                    arch, message_id, self._resolve_folder(arch, folder),
+                    remove_from_server=True)
+                if outcome:
+                    self.out("moved to the local archive; server copy %s" % outcome)
+            elif what == "copy":
+                self.out(actions.copy_message(arch, message_id,
+                                              self._resolve_folder(arch, folder)))
             n = len(arch.pending_ops())
             if n:
                 self.out("%d change(s) waiting for 'espedy sync'" % n)
+
+    # -- local archives ----------------------------------------------------
+
+    def local_list(self):
+        with self.open_archive() as arch:
+            for aid, name in local.local_archives(arch):
+                paths = arch.folder_paths(aid)
+                self.out("%s  %d folder(s), %d message(s)" % (
+                    name, len(paths), sum(p[3] for p in paths)))
+
+    def local_create(self, name):
+        if any(a.name.casefold() == str(name).casefold()
+               for a in load_accounts(self.paths.config_file)):
+            raise CliError("an account already has this name: %s" % name)
+        with self.open_archive() as arch:
+            local.create(arch, name)
+        self.out("created local archive %s" % name)
+
+    def local_mkdir(self, name, path):
+        with self.open_archive() as arch:
+            fid = local.add_path(arch, local.find(arch, name), path)
+        self.out("created folder %d  %s/%s" % (fid, name, path))
+
+    def local_rename(self, name, new, folder=None):
+        """Rename local archive *name*, or its folder *folder* (a path)."""
+        if folder is None and any(a.name.casefold() == str(new).casefold()
+                                  for a in load_accounts(self.paths.config_file)):
+            raise CliError("an account already has this name: %s" % new)
+        with self.open_archive() as arch:
+            aid = local.find(arch, name)
+            if folder is None:
+                local.rename(arch, aid, new)
+            else:
+                local.rename_folder(arch, local.find_folder(arch, aid, folder), new)
+        self.out("renamed %s to %s" % (folder or name, new))
+
+    def local_delete(self, name, folder=None, yes=False):
+        """Delete local archive *name*, or its folder *folder*, for good."""
+        with self.open_archive() as arch:
+            aid = local.find(arch, name)
+            fid = None if folder is None else local.find_folder(arch, aid, folder)
+            folders, messages = local.contents(arch, account_id=aid, folder_id=fid)
+            what = "%s/%s" % (name, folder) if folder else name
+            if not yes:
+                raise CliError(
+                    "%s holds %d folder(s) and %d message(s) that exist only "
+                    "here; add --yes to delete them for good"
+                    % (what, folders, messages))
+            if fid is None:
+                local.delete(arch, aid)
+            else:
+                local.delete_folder(arch, fid)
+        self.out("deleted %s: %d folder(s), %d message(s)" % (what, folders, messages))
+
+    def local_inspect(self, source, folder=None, passphrase=None):
+        """List what an archive file holds, read-only; *folder* lists its mail."""
+        if passphrase is None:
+            passphrase = self.prompt("Passphrase of the archive file: ")
+        register_secret(passphrase)
+        with local.open_readonly(source, passphrase) as arch:
+            if folder is not None:
+                fid = self._resolve_folder(arch, folder)
+                for mid, _uid, date, subject, sender, flags, att in \
+                        arch.list_messages(fid):
+                    when = datetime.fromtimestamp(date, timezone.utc).strftime(
+                        "%Y-%m-%d %H:%M") if date else "-"
+                    mark = "N" if "\\Seen" not in (flags or "").split() else " "
+                    self.out("%6d %s%s %s  %-25.25s  %s" % (
+                        mid, mark, "@" if att else " ", when, sender, subject))
+                return
+            for aid, name, kind in arch.accounts():
+                self.out("%s (%s)" % (name, kind))
+                for _fid, path, _su, count in arch.folder_paths(aid):
+                    self.out("  %s/%s  [%d]" % (name, path, count))
+
+    def export_passphrase(self, name=""):
+        """Ask twice for the passphrase of an exported archive; never stored."""
+        pw = self.prompt("Passphrase for the exported archive: ")
+        register_secret(pw)
+        local.check_passphrase(pw, name)
+        if self.prompt("Repeat passphrase: ") != pw:
+            raise CliError("passphrases differ")
+        return pw
+
+    def local_export(self, name, dest, passphrase=None):
+        """Write local archive *name* to the new encrypted archive file *dest*."""
+        with self.open_archive() as arch:
+            aid = local.find(arch, name)
+            if passphrase is None:
+                passphrase = self.export_passphrase(name)
+            register_secret(passphrase)
+            done = local.export(arch, aid, dest, passphrase)
+        self.out("exported %s to %s: %d folder(s), %d message(s)" % (
+            name, done.path, done.folders, done.messages))
+        return done
+
+    def local_import(self, source, name=None, passphrase=None):
+        """Add the local archive(s) of the archive file *source* to the profile."""
+        taken = {a.name.casefold() for a in load_accounts(self.paths.config_file)}
+        with self.open_archive() as arch:
+            if passphrase is None:
+                passphrase = self.prompt("Passphrase of the archive file: ")
+            register_secret(passphrase)
+            with arch.transaction():
+                done = local.import_file(arch, source, passphrase, name)
+                for d in done:
+                    if d.path.casefold() in taken:
+                        raise local.NameTaken(
+                            "an account already has this name: %s" % d.path)
+        for d in done:
+            self.out("imported %s: %d folder(s), %d message(s)" % (
+                d.path, d.folders, d.messages))
+        return done
 
     # -- composing ---------------------------------------------------------
 
@@ -554,9 +677,47 @@ def build_parser():
     for verb in ("read", "unread", "flag", "unflag", "delete"):
         v = sub.add_parser(verb, help="%s a message (queued for the server)" % verb)
         v.add_argument("id", type=int)
-    mv = sub.add_parser("move", help="move a message to another folder")
+    mv = sub.add_parser("move", help="move a message to another folder; into "
+                        "a local archive it is removed from the server")
     mv.add_argument("id", type=int)
     mv.add_argument("folder")
+    cp = sub.add_parser("copy", help="copy a message to another folder of its "
+                        "account or to a local archive")
+    cp.add_argument("id", type=int)
+    cp.add_argument("folder", help="folder id or path, e.g. Keep/2026/Invoices")
+    lo = sub.add_parser("local", help="local archives: folders kept only on "
+                        "this computer")
+    losub = lo.add_subparsers(dest="sub", required=True)
+    losub.add_parser("list")
+    lc = losub.add_parser("create", help="add an empty local archive")
+    lc.add_argument("name", help="letters, digits, spaces and - _ .")
+    lm = losub.add_parser("mkdir", help="add a folder, with missing parents")
+    lm.add_argument("name", help="the local archive")
+    lm.add_argument("path", help="e.g. 2026/Invoices")
+    le = losub.add_parser("export", help="write a local archive to a new "
+                          "archive file, encrypted with its own passphrase")
+    le.add_argument("name", help="the local archive")
+    le.add_argument("file", help="file to create, e.g. keep.espedy")
+    lr = losub.add_parser("rename", help="rename a local archive or, with "
+                          "--folder, one of its folders")
+    lr.add_argument("name", help="the local archive")
+    lr.add_argument("new", help="the new name")
+    lr.add_argument("--folder", metavar="PATH", help="rename this folder instead")
+    ld = losub.add_parser("delete", help="delete a local archive or, with "
+                          "--folder, one of its folders, with all the mail in it")
+    ld.add_argument("name", help="the local archive")
+    ld.add_argument("--folder", metavar="PATH", help="delete this folder instead")
+    ld.add_argument("--yes", action="store_true",
+                    help="really delete: this mail exists only here")
+    ls = losub.add_parser("inspect", help="list what an archive file holds, "
+                          "without importing it (read-only)")
+    ls.add_argument("file")
+    ls.add_argument("--list", metavar="FOLDER", dest="folder",
+                    help="list the messages of this folder (id or path)")
+    li = losub.add_parser("import", help="add the local archive(s) of an "
+                          "exported archive file to this profile")
+    li.add_argument("file")
+    li.add_argument("--name", help="name to give it here (default: its own)")
     co = sub.add_parser("compose", help="queue a new message in the outbox")
     co.add_argument("--account")
     co.add_argument("--to", action="append")
@@ -684,8 +845,25 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             app.search(args.text)
         elif args.cmd in ("read", "unread", "flag", "unflag", "delete"):
             app.act(args.cmd, args.id)
-        elif args.cmd == "move":
-            app.act("move", args.id, args.folder)
+        elif args.cmd in ("move", "copy"):
+            app.act(args.cmd, args.id, args.folder)
+        elif args.cmd == "local":
+            if args.sub == "create":
+                app.local_create(args.name)
+            elif args.sub == "mkdir":
+                app.local_mkdir(args.name, args.path)
+            elif args.sub == "export":
+                app.local_export(args.name, args.file)
+            elif args.sub == "import":
+                app.local_import(args.file, args.name)
+            elif args.sub == "rename":
+                app.local_rename(args.name, args.new, args.folder)
+            elif args.sub == "delete":
+                app.local_delete(args.name, args.folder, args.yes)
+            elif args.sub == "inspect":
+                app.local_inspect(args.file, args.folder)
+            else:
+                app.local_list()
         elif args.cmd == "compose":
             body = args.message if args.message is not None else sys.stdin.read()
             app.compose(args.account, args.to, args.cc, args.bcc, args.subject,

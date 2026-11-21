@@ -10,6 +10,11 @@ class ActionError(Exception):
     pass
 
 
+class ServerRemovalNeeded(ActionError):
+    """Moving server mail into a local archive removes it from the server:
+    the caller has to ask first and pass ``remove_from_server=True``."""
+
+
 def _flags_str(flags):
     return " ".join(sorted(set(flags)))
 
@@ -65,18 +70,47 @@ def _route(archive, message_id, dest_folder_id, verb):
         raise ActionError("no such destination folder")
     if src["kind"] == "local" and dest["kind"] == "local":
         return folder_id, uid, src, dest, False
+    if dest["kind"] == "local" and verb == "copying":
+        # server mail into a local archive: the bytes are copied, the server
+        # keeps its message, nothing is queued
+        return folder_id, uid, src, dest, False
     if (src["kind"] == "imap" and dest["kind"] == "imap"
             and src["account_id"] == dest["account_id"]
             and uid is not None and src["remote_name"] and dest["remote_name"]):
         return folder_id, uid, src, dest, True
-    raise ActionError("%s between local and server folders or between "
-                      "accounts is not supported yet" % verb)
+    raise ActionError("%s into a server folder of another account or from a "
+                      "local archive is not supported yet" % verb)
 
 
-def move_message(archive, message_id, dest_folder_id):
+def removes_from_server(archive, message_id, dest_folder_id) -> bool:
+    """A move of this message to that folder takes it off its server."""
+    loc = archive.message_location(message_id)
+    dest = archive.folder_info(dest_folder_id)
+    if loc is None or dest is None:
+        return False
+    return archive.folder_info(loc[0])["kind"] == "imap" and dest["kind"] == "local"
+
+
+def move_message(archive, message_id, dest_folder_id, remove_from_server=False):
+    """Move a message; returns None, or for server mail moved into a local
+    archive what happened to the server copy (see `delete_message`).
+
+    That move stores the bytes locally and then deletes on the server like a
+    normal delete (Trash when the account has one), in one transaction. It is
+    refused with `ServerRemovalNeeded` unless *remove_from_server* is set.
+    """
     loc = archive.message_location(message_id)
     if loc is not None and loc[0] == dest_folder_id:
         return
+    if removes_from_server(archive, message_id, dest_folder_id):
+        if not remove_from_server:
+            raise ServerRemovalNeeded(
+                "moving this message to a local archive removes it from the "
+                "server")
+        with archive.transaction():
+            archive.add_message(dest_folder_id, archive.raw_message(message_id),
+                                flags=loc[2] or "")
+            return delete_message(archive, message_id)
     folder_id, uid, src, dest, on_server = _route(
         archive, message_id, dest_folder_id, "moving")
     with archive.transaction():
@@ -90,7 +124,7 @@ def move_message(archive, message_id, dest_folder_id):
 
 
 def copy_message(archive, message_id, dest_folder_id) -> str:
-    """Copy a message into another folder of the same account.
+    """Copy a message into another folder of its account or a local archive.
 
     Local folders get the copy at once ("copied"). A server copy is queued
     ("queued"): the next sync pulls it down with the UID the server gave it,

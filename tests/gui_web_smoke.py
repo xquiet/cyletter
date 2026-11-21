@@ -117,6 +117,279 @@ def context_menu_checks(win, arch, inbox):
     check("menu bar still works after a pick", win.handle(pick(win.mi_quit)) is False)
 
 
+def local_archive_checks(win, arch, inbox, tmp):
+    """File > New local archive / New local folder / Export local archive."""
+    yui = win.yui
+
+    def pick(item):
+        return type("E", (), {"eventType": lambda s: yui.YEventType.MenuEvent,
+                              "item": lambda s: item})()
+
+    def node_item(test):
+        return [i for i in win._tree_keep if test(win.tree_nodes[id(i)])][0]
+
+    answers, asked = [], []
+
+    def popup(msg, *a, **k):
+        asked.append((msg, k))
+        return answers.pop(0)
+    win._popup = popup
+
+    answers[:] = ["bad/name"]
+    win.handle(pick(win.mi_newlocal))
+    check("unsafe archive name refused", "cannot create" in win.status.text()
+          and len(arch.accounts()) == 1, win.status.text())
+    answers[:] = ["Keep"]
+    win.handle(pick(win.mi_newlocal))
+    roots = [n.label for n in win.vm.folder_tree()]
+    check("local archive listed beside the account", roots == ["home", "Keep"], roots)
+    check("name asked in a plain field", asked[-1][1].get("label") == "Name"
+          and not asked[-1][1].get("password"))
+
+    win.tree.selectItem(node_item(lambda n: n.kind == "imap" and n.folder_id is None))
+    win.handle(pick(win.mi_newfolder))
+    check("no local folder inside an account", "select a local archive" in
+          win.status.text(), win.status.text())
+
+    win.tree.selectItem(node_item(lambda n: n.kind == "local"))
+    node = win.selected_node()
+    check("selected tree row maps to its node", node is not None
+          and node.kind == "local" and node.folder_id is None)
+    answers[:] = ["Saved"]
+    win.handle(pick(win.mi_newfolder))
+    saved = arch.folder_child(node.account_id, None, "Saved")
+    check("folder made and opened", saved is not None
+          and win.current_folder == saved, win.status.text())
+    answers[:] = ["2026"]
+    win.handle(pick(win.mi_newfolder))              # the new folder is selected
+    deep = arch.folder_child(node.account_id, saved, "2026")
+    check("subfolder made below the selected folder", deep is not None,
+          win.status.text())
+
+    mid = arch.add_message(inbox, MAIL, uid=77)
+    targets = win.vm.folder_targets(mid, "copy")
+    check("local folders offered as copy and move targets",
+          (deep, "Keep/Saved/2026") in targets
+          and targets == win.vm.folder_targets(mid), targets)
+    pending = win.vm.pending_changes()
+    win.act_on_message("copy", mid, deep)
+    check("copy into the local archive is immediate",
+          "message copied" in win.status.text()
+          and win.vm.pending_changes() == pending
+          and win.tree_items[deep].label() == "2026 (1)", win.status.text())
+
+    out = tmp / "keep.espedy"
+    win.ui.app().askForSaveFileName = lambda *a: str(out)
+
+    def run_blocking(msg, fn, cancellable=False):   # as the real one, no thread
+        try:
+            return fn(None, []), None
+        except Exception as exc:
+            return None, exc
+    win._run_blocking = run_blocking
+    win.tree.selectItem(win.tree_items[deep])
+    del asked[:]
+    answers[:] = ["weak", "correct horse battery", "typo",
+                  "correct horse battery", "correct horse battery"]
+    win.handle(pick(win.mi_export))
+    check("export asked for a strong passphrase twice", len(asked) == 5
+          and all(k.get("password") for _m, k in asked)
+          and "at least 12 characters" in asked[1][0]
+          and "differ" in asked[3][0], [m for m, _k in asked])
+    check("export reported", "exported 1 message(s) in 2 folder(s)" in
+          win.status.text(), win.status.text())
+    with Archive.open(out, "correct horse battery") as exp:
+        ((aid, name, kind),) = exp.accounts()
+        check("exported archive opens with its passphrase",
+              (name, kind) == ("Keep", "local")
+              and [p for _f, p, _s, _n in exp.folder_paths(aid)]
+              == ["Saved", "Saved/2026"])
+    check("exported file is not plain text", b"wumpus" not in out.read_bytes()
+          and b"SQLite format 3" not in out.read_bytes())
+    answers[:] = [None]
+    out2 = tmp / "never.espedy"
+    win.ui.app().askForSaveFileName = lambda *a: str(out2)
+    win.handle(pick(win.mi_export))
+    check("no export without a passphrase", not out2.exists())
+
+    # File > Import local archive: the name is taken, so a new one is asked
+    win.ui.app().askForExistingFile = lambda *a: str(out)
+    del asked[:]
+    answers[:] = ["not the passphrase"]
+    win.handle(pick(win.mi_import))
+    check("import with a wrong passphrase fails", "import failed" in
+          win.status.text() and len(arch.accounts()) == 2, win.status.text())
+    answers[:] = ["correct horse battery", "Keep", "Back"]
+    win.handle(pick(win.mi_import))
+    roots = [n.label for n in win.vm.folder_tree()]
+    check("import asks another name when taken", roots == ["home", "Keep", "Back"]
+          and asked[-1][1].get("label") == "Name"
+          and "imported Back: 1 message(s) in 2 folder(s)" in win.status.text(),
+          win.status.text())
+    answers[:] = ["correct horse battery", None]
+    win.handle(pick(win.mi_import))
+    check("import cancelled at the name adds nothing", len(arch.accounts()) == 3)
+
+    more_local_checks(win, arch, inbox, out, node_item, pick, answers, asked)
+    win._popup = lambda msg, *a, **k: False
+
+
+def more_local_checks(win, arch, inbox, out, node_item, pick, answers, asked):
+    """Move with confirmation, tree context menu, rename, delete, attach."""
+    yui = win.yui
+    good = "correct horse battery"
+    keep = [aid for aid, name, _k in arch.accounts() if name == "Keep"][0]
+    saved = arch.folder_child(keep, None, "Saved")
+    deep = arch.folder_child(keep, saved, "2026")
+
+    # moving server mail into a local folder asks first
+    mid = arch.add_message(inbox, MAIL, uid=78)
+    win.show_folder(inbox)
+    pending = win.vm.pending_changes()
+    del asked[:]
+    answers[:] = [None]
+    win.act_on_message("move", mid, deep)
+    check("move off the server asks first", len(asked) == 1
+          and "removed from the server" in asked[0][0]
+          and arch.message_location(mid)[0] == inbox
+          and win.vm.pending_changes() == pending, win.status.text())
+    answers[:] = [True]
+    win.act_on_message("move", mid, deep)
+    check("confirmed move lands locally and queues the server side",
+          arch.message_location(mid) is None
+          and arch.folder_signature(deep)[0] == 2
+          and win.vm.pending_changes() == pending + 1
+          and "server copy" in win.status.text()
+          and win.tree_items[deep].label() == "2026 (2)", win.status.text())
+
+    # right-click on the tree
+    menus = []
+    win.ui.app().openContextMenu = lambda root: menus.append(root) or True
+
+    def tree_menu(item):
+        win.tree.selectItem(item)
+        win.handle(type("E", (), {
+            "eventType": lambda s: yui.YEventType.WidgetEvent,
+            "widget": lambda s: win.tree,
+            "reason": lambda s: yui.YEventReason.ContextMenuActivated})())
+        return {c.label(): c for c in menus[-1]._children}
+
+    check("tree asks for context menus", win.tree.notifyContextMenu())
+    entries = tree_menu(node_item(lambda n: n.kind == "imap" and n.folder_id is None))
+    check("account menu", list(entries) == [
+        "New local &archive...", "&Import from a file...",
+        "&Open archive file (read-only)..."], list(entries))
+    entries = tree_menu(node_item(lambda n: n.kind == "local" and n.folder_id is None
+                                  and n.label == "Keep"))
+    check("local archive menu", list(entries) == [
+        "New &folder...", "&Rename...", "&Export to a file...", "&Delete..."],
+        list(entries))
+    answers[:] = ["bad/name"]
+    win.handle(pick(entries["&Rename..."]))
+    check("unsafe new name refused", "cannot rename" in win.status.text(),
+          win.status.text())
+    entries = tree_menu(node_item(lambda n: n.label == "Keep"))
+    answers[:] = ["home"]
+    win.handle(pick(entries["&Rename..."]))
+    check("archive cannot take an account's name", "cannot rename" in
+          win.status.text(), win.status.text())
+    entries = tree_menu(node_item(lambda n: n.label == "Keep"))
+    answers[:] = ["Kept"]
+    win.handle(pick(entries["&Rename..."]))
+    roots = [n.label for n in win.vm.folder_tree()]
+    check("archive renamed from the tree menu", roots == ["home", "Kept", "Back"]
+          and win.ctx_actions == {}, roots)
+    entries = tree_menu(win.tree_items[saved])
+    check("local folder menu", list(entries) == [
+        "New &folder...", "&Rename...", "&Delete..."], list(entries))
+    answers[:] = ["Stored"]
+    win.handle(pick(entries["&Rename..."]))
+    check("folder renamed", arch.folder_info(saved)["name"] == "Stored"
+          and win.tree_items[saved].label() == "Stored", win.status.text())
+
+    # delete: says what goes, and only goes on a yes
+    win.show_folder(deep)
+    win.tree.selectItem(win.tree_items[saved])
+    del asked[:]
+    answers[:] = [None]
+    win.handle(pick(win.mi_dellocal))
+    check("delete tells what is lost", len(asked) == 1
+          and "1 subfolder(s)" in asked[0][0] and "2 message(s)" in asked[0][0]
+          and arch.folder_info(saved) is not None, asked)
+    win.tree.selectItem(win.tree_items[saved])
+    answers[:] = [True]
+    win.handle(pick(win.mi_dellocal))
+    check("folder deleted with what was below", arch.folder_info(saved) is None
+          and arch.folder_info(deep) is None and win.current_folder is None
+          and len(win.table._rows) == 0, win.status.text())
+    win.tree.selectItem(node_item(lambda n: n.kind == "imap" and n.folder_id is None))
+    answers[:] = [True]
+    win.handle(pick(win.mi_dellocal))
+    check("an account is never deleted this way",
+          [n for _a, n, _k in arch.accounts()][0] == "home"
+          and "select a local archive" in win.status.text(), win.status.text())
+    win.tree.selectItem(node_item(lambda n: n.label == "Kept"))
+    answers[:] = [True]
+    win.handle(pick(win.mi_dellocal))
+    check("local archive deleted",
+          [n for _a, n, _k in arch.accounts()] == ["home", "Back"])
+
+    # an archive file opened read-only beside the profile
+    before = out.read_bytes()
+    win.ui.app().askForExistingFile = lambda *a: str(out)
+    answers[:] = ["not the passphrase"]
+    win.handle(pick(win.mi_attach))
+    check("attach with a wrong passphrase fails", "cannot open" in
+          win.status.text() and not win.vm.attached, win.status.text())
+    answers[:] = [good]
+    win.handle(pick(win.mi_attach))
+    roots = [n.label for n in win.vm.folder_tree()]
+    check("attached file shown read-only in the tree",
+          roots == ["home", "Back", "Keep [read-only]"], roots)
+    att = node_item(lambda n: n.slot and n.folder_id is not None
+                    and n.label.startswith("2026"))
+    att_fid = win.tree_nodes[id(att)].folder_id
+    win.tree.selectItem(att)
+    win.handle(type("E", (), {"eventType": lambda s: yui.YEventType.WidgetEvent,
+                              "widget": lambda s: win.tree,
+                              "reason": lambda s: None})())
+    check("attached folder lists its mail", win.current_folder == att_fid
+          and len(win.table._rows) == 1, win.status.text())
+    amid = win.table._rows[0].data()
+    win.show_message(amid)
+    check("attached message opens", "wumpus" in win.current_rendered.subject)
+    del asked[:]
+    for verb in ("delete", "flag", "unread"):
+        win.act_on_message(verb, amid)
+    check("attached mail cannot be changed", not asked
+          and "read-only" in win.status.text(), win.status.text())
+    back = [aid for aid, name, _k in arch.accounts() if name == "Back"][0]
+    dest = arch.folder_paths(back)[0][0]
+    count = arch.folder_signature(dest)[0]
+    win.act_on_message("copy", amid, dest)
+    check("attached mail copies into a local archive",
+          arch.folder_signature(dest)[0] == count + 1, win.status.text())
+    entries = tree_menu(win.tree_items[att_fid])      # the tree was redrawn
+    check("attached menu only closes", list(entries) == ["&Close archive file"],
+          list(entries))
+    for item in (win.mi_newfolder, win.mi_rename, win.mi_dellocal, win.mi_export):
+        answers[:] = ["X", True]
+        win.tree.selectItem(win.tree_items[att_fid])
+        win.handle(pick(item))
+    check("local actions refuse an attached file", out.read_bytes() == before
+          and len(arch.accounts()) == 2)
+    entries = tree_menu(win.tree_items[att_fid])
+    win.handle(pick(entries["&Close archive file"]))
+    check("closing the file takes it off the screen", not win.vm.attached
+          and win.current_folder is None and len(win.table._rows) == 0
+          and [n.label for n in win.vm.folder_tree()] == ["home", "Back"])
+    check("attached file untouched", out.read_bytes() == before
+          and not [p for p in out.parent.iterdir() if p.name.startswith(out.name + "-")])
+    win.handle(pick(win.mi_detach))
+    check("nothing to close says so", "select an opened archive file" in
+          win.status.text())
+
+
 def main():
     tmp = Path(tempfile.mkdtemp())
     arch = Archive.create(tmp / "a.espedy", "pw")
@@ -367,6 +640,8 @@ def main():
         context_menu_checks(win, arch, inbox)
     else:
         print("skip context menu: this python-manatools has none")
+
+    local_archive_checks(win, arch, inbox, tmp)
 
     # the dialogs build on this backend (closed straight away)
     real_popup = win.factory.createPopupDialog
