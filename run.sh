@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Run espedy from this checkout inside a private virtualenv, against a
-# throwaway clone of python-manatools on the htmlview branch (YHtmlView).
+# throwaway clone of python-manatools on its main branch (YHtmlView and
+# context menus).
 # Nothing is installed system-wide and the real manatools checkout is
 # only read from, never switched or modified.
 #
@@ -10,13 +11,13 @@
 #                            the first time, creates the profile (espedy init)
 #   ./run.sh demo            build a demo profile in /tmp/espedy-demo and open it
 #   ./run.sh test [args]     run pytest (e.g. ./run.sh test tests/test_store.py -q)
-#   ./run.sh update          pull new htmlview commits into the throwaway clone
+#   ./run.sh update          pull new manatools commits into the throwaway clone
 #   ./run.sh clean           remove the virtualenv and the throwaway clone
 #   ./run.sh <anything>      passed to "python -m espedy" (sync, list, show ...)
 #
 # Overrides (environment):
 #   MANATOOLS_SRC     repo to clone from  (default ~/Workspace/python-manatools)
-#   MANATOOLS_BRANCH  branch to use       (default htmlview)
+#   MANATOOLS_BRANCH  branch to use       (default main)
 #   MANATOOLS_DIR     where the clone goes (default ${TMPDIR:-/tmp}/espedy-manatools-$USER)
 #   ESPEDY_VENV       virtualenv dir      (default ./.venv, git-ignored)
 #   MUI_BACKEND       qt, gtk, ncurses or web
@@ -25,7 +26,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANATOOLS_SRC="${MANATOOLS_SRC:-$HOME/Workspace/python-manatools}"
-MANATOOLS_BRANCH="${MANATOOLS_BRANCH:-htmlview}"
+MANATOOLS_BRANCH="${MANATOOLS_BRANCH:-main}"
 MANATOOLS_DIR="${MANATOOLS_DIR:-${TMPDIR:-/tmp}/espedy-manatools-$USER}"
 VENV="${ESPEDY_VENV:-$REPO/.venv}"
 
@@ -37,6 +38,17 @@ ensure_manatools() {
         [ -d "$MANATOOLS_SRC/.git" ] || die "no git repo at $MANATOOLS_SRC (set MANATOOLS_SRC)"
         say "cloning $MANATOOLS_SRC ($MANATOOLS_BRANCH) into $MANATOOLS_DIR"
         git clone -q --branch "$MANATOOLS_BRANCH" "$MANATOOLS_SRC" "$MANATOOLS_DIR"
+    fi
+    # A clone left on another branch (the default used to be htmlview, which
+    # has no context menus) follows MANATOOLS_BRANCH; it is ours to move.
+    local cur
+    cur="$(git -C "$MANATOOLS_DIR" symbolic-ref -q --short HEAD || true)"
+    if [ "$cur" != "$MANATOOLS_BRANCH" ]; then
+        say "switching $MANATOOLS_DIR from ${cur:-a detached HEAD} to $MANATOOLS_BRANCH"
+        git -C "$MANATOOLS_DIR" fetch -q origin "$MANATOOLS_BRANCH" \
+            || die "no branch $MANATOOLS_BRANCH in $MANATOOLS_SRC"
+        git -C "$MANATOOLS_DIR" checkout -q -B "$MANATOOLS_BRANCH" FETCH_HEAD \
+            || die "cannot switch $MANATOOLS_DIR; run ./run.sh clean to start over"
     fi
     [ -f "$MANATOOLS_DIR/manatools/aui/yui_html.py" ] \
         || die "$MANATOOLS_DIR has no YHtmlView: is it on $MANATOOLS_BRANCH?"

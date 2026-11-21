@@ -28,7 +28,7 @@ Licence: GPL-3.0-or-later (see `LICENSE`).
 python -m espedy init
 python -m espedy account add home --host imap.example.org --user me
 python -m espedy sync
-python -m espedy gui      # needs python-manatools with YHtmlView (htmlview branch)
+python -m espedy gui      # needs python-manatools with YHtmlView (current main)
 ```
 
 In the GUI, File > Add account... (shown automatically when none exists) fills the
