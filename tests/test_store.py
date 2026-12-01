@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from pathlib import Path
+
 import pytest
 
 from espedy.core.store import Archive, ArchiveExists, WrongPassphrase, kdf
@@ -89,10 +91,11 @@ def test_compression_is_lossless_and_only_when_it_helps(tmp_path):
         f = a.add_folder(acc, "F")
         ids = [a.add_message(f, m) for m in (big, noise, tiny)]
         codecs = [r[0] for r in a._conn.execute(
-            "SELECT raw_codec FROM message ORDER BY id")]
+            "SELECT codec FROM message_raw ORDER BY message_id")]
         assert codecs == ["zlib", "none", "none"]
-        stored = a._conn.execute("SELECT length(raw) FROM message WHERE id = ?",
-                                 (ids[0],)).fetchone()[0]
+        stored = a._conn.execute(
+            "SELECT length(raw) FROM message_raw WHERE message_id = ?",
+            (ids[0],)).fetchone()[0]
         assert stored < len(big) // 5
         assert [a.raw_message(i) for i in ids] == [big, noise, tiny]
         a.reindex()                                  # must read compressed rows
@@ -115,12 +118,121 @@ def test_outbox_send_after_and_next_due(arch):
     assert arch.outbox_items(state="queued")[-1]["send_after"] == 5
 
 
+def to_format_3(arch):
+    """Reshape a fresh archive into format 3: the message bytes in the
+    message row (raw_codec, raw), no message_raw table."""
+    c = arch._conn
+    c.commit()
+    c.execute("ALTER TABLE message ADD COLUMN raw_codec TEXT NOT NULL DEFAULT 'none'")
+    c.execute("ALTER TABLE message ADD COLUMN raw BLOB NOT NULL DEFAULT x''")
+    c.execute("UPDATE message SET (raw_codec, raw) = (SELECT codec, raw FROM "
+              "message_raw WHERE message_id = message.id)")
+    c.execute("DROP TABLE message_raw")
+    c.execute("UPDATE meta SET value = '3' WHERE key = 'format_version'")
+    c.execute("PRAGMA user_version = 3")
+    c.commit()
+
+
+BIG = b"Subject: big\r\n\r\n" + b"compressible text " * 5000
+
+
+def format_3_file(path):
+    """A format 3 archive with three messages; returns (folder id, ids)."""
+    with Archive.create(path, "pw") as a:
+        acc = a.add_account("srv", "imap")
+        f = a.add_folder(acc, "INBOX", remote_name="INBOX")
+        ids = [a.add_message(f, raw, uid=n, flags=flags) for n, (raw, flags) in
+               enumerate([(BIG, "\\Seen"), (b"Subject: s\r\n\r\nsmall", ""),
+                          (b"\x00\xff raw 8-bit \r\n", "\\Flagged")], 1)]
+        to_format_3(a)
+        a.make_portable()
+    return f, ids
+
+
+def test_format_3_is_migrated_with_every_byte_kept(tmp_path):
+    from espedy.core.store import schema
+    path = tmp_path / "old.espedy"
+    f, ids = format_3_file(path)
+    with Archive.open(path, "pw") as a:
+        assert a._conn.execute("PRAGMA user_version").fetchone()[0] == 4 == \
+            schema.SCHEMA_VERSION
+        assert a.meta("format_version") == "4"
+        columns = [r[1] for r in a._conn.execute("PRAGMA table_info(message)")]
+        assert "raw" not in columns and "raw_codec" not in columns
+        assert a.raw_message(ids[0]) == BIG
+        assert a.raw_message(ids[1]) == b"Subject: s\r\n\r\nsmall"
+        assert a.raw_message(ids[2]) == b"\x00\xff raw 8-bit \r\n"
+        assert sorted((r[1], r[5]) for r in a.list_messages(f)) == \
+            [(1, "\\Seen"), (2, ""), (3, "\\Flagged")]
+        assert a._conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert a._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        # the bytes go with their message
+        a.delete_message(ids[0])
+        assert a._conn.execute("SELECT count(*) FROM message_raw").fetchone()[0] == 2
+        new = a.add_message(f, BIG, uid=9)
+        assert a.raw_message(new) == BIG
+    with Archive.open(path, "pw") as a:                 # and it stays migrated
+        assert a.raw_message(new) == BIG
+
+
+def test_format_3_file_opens_read_only_as_it_is(tmp_path):
+    """Archive files written before format 4 (exports) must stay readable
+    without being changed."""
+    path = tmp_path / "old.espedy"
+    f, ids = format_3_file(path)
+    before = path.read_bytes()
+    with Archive.open(path, "pw", readonly=True) as a:
+        assert a.raw_message(ids[0]) == BIG
+        assert a.raw_message(ids[2]) == b"\x00\xff raw 8-bit \r\n"
+        assert len(a.list_messages(f)) == 3 and a.folder_unread() == {f: 2}
+        with pytest.raises(KeyError):
+            a.raw_message(999)
+    assert path.read_bytes() == before
+
+
+def test_failed_migration_leaves_the_archive_as_it_was(tmp_path, monkeypatch):
+    from espedy.core.store import schema
+    from espedy.core.store.archive import sqlcipher
+    path = tmp_path / "old.espedy"
+    f, ids = format_3_file(path)
+    steps = schema.MIGRATIONS[3]
+    # the bytes are copied, then the next step fails
+    monkeypatch.setitem(schema.MIGRATIONS, 3,
+                        steps[:2] + ("ALTER TABLE no_such_table DROP COLUMN x",))
+    with pytest.raises(sqlcipher.OperationalError):
+        Archive.open(path, "pw")
+    with Archive.open(path, "pw", readonly=True) as a:  # still format 3, whole
+        assert a._conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert a.raw_message(ids[0]) == BIG
+        tables = {r[0] for r in a._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert "message_raw" not in tables
+    monkeypatch.setitem(schema.MIGRATIONS, 3, steps)
+    with Archive.open(path, "pw") as a:                 # the real one then works
+        assert a.raw_message(ids[0]) == BIG and len(a.list_messages(f)) == 3
+
+
+def test_flag_change_does_not_rewrite_the_message_bytes(tmp_path):
+    """What format 4 is for: the row that changes holds no message bytes."""
+    import os
+    with Archive.create(tmp_path / "a.espedy", "pw") as a:
+        f = a.add_folder(a.add_account("srv", "imap"), "INBOX")
+        mid = a.add_message(f, b"Subject: x\r\n\r\n" + os.urandom(2_000_000), uid=1)
+        a._conn.commit()
+        wal = Path(str(a.path) + "-wal")
+        a._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        a.update_message_flags(f, 1, "\\Seen", None)
+        assert wal.stat().st_size < 200_000, wal.stat().st_size    # not 2 MB
+        assert len(a.raw_message(mid)) > 2_000_000
+
+
 def test_version_1_archive_is_upgraded_and_newer_refused(tmp_path):
     from espedy.core.store import ArchiveError, schema
     path = tmp_path / "old.espedy"
     a = Archive.create(path, "pw")
     acc = a.add_account("home", "imap")
     # turn it into what espedy 1 wrote: no send_after, no fetch_floor
+    to_format_3(a)
     a._conn.execute("ALTER TABLE outbox DROP COLUMN send_after")
     a._conn.execute("ALTER TABLE folder DROP COLUMN fetch_floor")
     fid = a.add_folder(acc, "INBOX", remote_name="INBOX")

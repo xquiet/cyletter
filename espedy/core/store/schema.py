@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Archive schema, version 3."""
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+# Formats a read-only open accepts as they are (nothing is upgraded there):
+# 3 keeps the message bytes in the message row, 4 in message_raw.
+READABLE_VERSIONS = (3, 4)
 APPLICATION_ID = 0x45535044  # "ESPD"
 
 TABLES = """
@@ -57,9 +60,16 @@ CREATE TABLE message (
     priority    INTEGER NOT NULL DEFAULT 3,
     preview     TEXT NOT NULL DEFAULT '',
     has_attach  INTEGER NOT NULL DEFAULT 0,
-    raw_codec   TEXT NOT NULL DEFAULT 'none',
-    raw         BLOB NOT NULL,
     UNIQUE (folder_id, uid)
+);
+-- The bytes of a message, verbatim (codec 'zlib': compressed, lossless).
+-- A table of their own: a change of flags or folder rewrites the message
+-- row, and with the bytes in it that meant rewriting a 20 MB mail to mark
+-- it read.
+CREATE TABLE message_raw (
+    message_id  INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+    codec       TEXT NOT NULL DEFAULT 'none',
+    raw         BLOB NOT NULL
 );
 CREATE INDEX message_folder_date ON message(folder_id, date);
 CREATE INDEX message_folder_flags ON message(folder_id, flags);
@@ -103,6 +113,14 @@ LATE_INDEXES = (
 MIGRATIONS = {
     1: "ALTER TABLE outbox ADD COLUMN send_after INTEGER NOT NULL DEFAULT 0;",
     2: "ALTER TABLE folder ADD COLUMN fetch_floor INTEGER;",
+    # the message bytes move to their own table (see message_raw above)
+    3: ("CREATE TABLE message_raw ("
+        "message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE, "
+        "codec TEXT NOT NULL DEFAULT 'none', raw BLOB NOT NULL)",
+        "INSERT INTO message_raw(message_id, codec, raw) "
+        "SELECT id, raw_codec, raw FROM message",
+        "ALTER TABLE message DROP COLUMN raw",
+        "ALTER TABLE message DROP COLUMN raw_codec"),
 }
 
 # Derived data: dropped and rebuilt by Archive.reindex(); optional because the

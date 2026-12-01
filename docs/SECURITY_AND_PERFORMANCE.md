@@ -159,9 +159,22 @@ of the tests, not from a real server.
   Both are preferences (`sync_after_change`: `changed`, `all`, `manual`;
   `sync_every`, 0 for never), in File > Preferences and `espedy settings`.
 
-Still open: each sync opens a new connection; the raw message lives in the `message` row, so a flag change
-rewrites it; `render_message` runs on the UI thread; commit cost on a real
-disk (`synchronous=FULL`) is not measured.
+- **Message bytes are out of the message row** (archive format 4, see
+  `ARCHIVE.md`): marking a 28 MB mail read went from 190 ms to under 1 ms.
+- **The window keeps its IMAP connections between syncs.** All its syncs run
+  on one event loop (`viewmodel.LoopThread`) with `App.keep_connections`: a
+  kept connection is asked `NOOP` before use, one idle for more than 4 minutes
+  or one that saw an error is not reused, and when a reused one dies in the
+  middle the sync is done again once on a new one. Three syncs in a row are
+  one sign-in instead of three. The command line still connects per run.
+- **A large message (2 MB and more) is parsed on another thread** behind a
+  small waiting popup, and the parsed message is reused for reply, forward
+  and edit instead of parsing the same bytes again.
+
+Still open: attachments are all decoded when a message is opened; mail is
+downloaded 20 messages per command without pipelining; `local_messages` loads
+the whole UID map of a folder on every sync; commit cost on a real disk
+(`synchronous=FULL`) is not measured.
 
 ## Part 3. Review 2026-10-22
 
@@ -234,7 +247,7 @@ run. Every one listed here reproduced.
 | # | Sev | Finding |
 |---|---|---|
 | S1 | Medium | **Two senders can deliver the same message twice.** `send_outbox` (`core/smtp/outbox.py`) reads the `queued` rows and sends them without claiming a row first. No lock covers the profile across processes or connections: there is no `flock`, lock file or `BEGIN IMMEDIATE`. The GUI worker opens its own `Archive`, so a GUI auto-sync and an `espedy sync` from cron can both send one row. |
-| S2 | Medium | **A failed v1→v2 migration leaves the archive unopenable for good.** `Archive._upgrade` (`core/store/archive.py:145`) relies on `with conn:`, but in Python's legacy transaction mode the `ALTER TABLE` runs in autocommit. A failure after the ALTER and before `PRAGMA user_version` is set leaves a v1 archive that already has the column. Every later open then fails. |
+| S2 | Medium | **Fixed 2026-12-01** (migrations run in one explicit transaction; `test_store::test_failed_migration_leaves_the_archive_as_it_was`). **A failed v1→v2 migration leaves the archive unopenable for good.** `Archive._upgrade` (`core/store/archive.py:145`) relies on `with conn:`, but in Python's legacy transaction mode the `ALTER TABLE` runs in autocommit. A failure after the ALTER and before `PRAGMA user_version` is set leaves a v1 archive that already has the column. Every later open then fails. |
 | S3 | Medium | **Fixed 2026-12-01** (`retry` accepts only `failed`; `test_cli::test_compose_send_reply_end_to_end`). **`espedy outbox retry N` requeues a row in state `sent`.** At `app/cli.py:380` there is no state check (the GUI `outbox_send_now` has one). A row stays `sent` when SMTP accepted the message but the IMAP step after it failed, so a retry delivers it again. This breaks the rule "once SMTP has accepted a message it is never sent again". |
 | S4 | Medium | **"Cancel sending" can lie, and the race breaks sync.** While SMTP is transmitting, the row is still `queued`. `viewmodel.outbox_cancel` (`app/viewmodel.py:181`) only refuses `sent`, so the dialog reports "It will not be sent" and the message goes out anyway. If a second due row is cancelled during that send, `send_outbox` hits `outbox_raw()` on a deleted row, and the resulting `KeyError` aborts the sync for that account and every later one (the status bar shows `sync failed: 2`). The UI/UX reviewer rated this High: the feature exists to make cancelling trustworthy. |
 | S5 | Info | **Downgrading espedy sends held mail at once.** The committed `bcef941` has no newer-format check, so it opens a v2 archive, ignores `send_after` and sends held messages immediately. Only users who downgrade across this change are affected. |

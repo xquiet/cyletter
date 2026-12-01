@@ -70,6 +70,12 @@ class App:
         self.secrets = secrets if isinstance(secrets, RedactingStore) \
             else RedactingStore(secrets)
         self.opener = opener or webbrowser.open
+        # The window syncs often (after every action): with this set, the
+        # IMAP connection of an account is kept between syncs instead of
+        # connecting and signing in again each time. Only for an App whose
+        # coroutines all run on one long-lived event loop.
+        self.keep_connections = False
+        self._kept = {}                 # account name -> (client, loop, when)
         # Everything printed may come from a hostile mail or server: no terminal
         # escape sequences or control characters get through.
         self.out = lambda text="": out(strip_controls(text))
@@ -404,11 +410,9 @@ class App:
             log.debug("account %r: nothing queued, quick sync skips it", acc.name)
             return
         await self._send_one(arch, acc, acc_id)
-        client = await self._imap(acc)
-        try:
-            results = await sync_account(arch, acc_id, client, changed_only=quick)
-        finally:
-            await client.logout()
+        results = await self._with_connection(
+            acc, lambda client: sync_account(arch, acc_id, client,
+                                             changed_only=quick))
         if results.push is not None and (results.push.done or results.push.dropped):
             self.out("  pushed %d change(s)" % results.push.done)
             for kind, reason in results.push.dropped:
@@ -421,8 +425,26 @@ class App:
                 name, r.added, r.removed, r.flags_changed,
                 "  (reset)" if r.reset else ""))
 
+    KEEP_SECONDS = 240      # an idle kept connection older than this is not trusted
+
     async def _imap(self, acc):
-        """A connected, logged-in ImapClient for *acc*."""
+        """A connected, logged-in ImapClient for *acc*: the one kept from
+        the last sync when it still answers, else a new one."""
+        kept = self._kept.pop(acc.name, None)
+        if kept is not None:
+            client, loop, when = kept
+            if loop is asyncio.get_running_loop() \
+                    and time.monotonic() - when < self.KEEP_SECONDS:
+                try:
+                    await client.noop()
+                    client.reused = True
+                    log.info("account %r: connection reused", acc.name)
+                    return client
+                except (ImapError, OSError, asyncio.TimeoutError,
+                        asyncio.IncompleteReadError) as exc:
+                    log.info("account %r: kept connection is gone (%s)",
+                             acc.name, type(exc).__name__)
+                await self._discard(client)
         client = ImapClient(acc.host, acc.port, security=acc.security,
                             allow_insecure=acc.allow_insecure,
                             ssl_context=self._ssl_context(acc))
@@ -434,7 +456,52 @@ class App:
         except BaseException:
             await client.close()
             raise
+        client.reused = False
         return client
+
+    @staticmethod
+    async def _discard(client):
+        try:
+            await client.close()
+        except Exception:               # it is being thrown away
+            pass
+
+    async def _release(self, acc, client, ok):
+        """Done with *client*: keep it for the next sync, or log out. One
+        that saw an error (*ok* False) is never kept: its state is unknown."""
+        if ok and self.keep_connections:
+            self._kept[acc.name] = (client, asyncio.get_running_loop(),
+                                    time.monotonic())
+        elif ok:
+            await client.logout()
+        else:
+            await self._discard(client)
+
+    async def close_connections(self, name=None):
+        """Log out of the kept connections (of account *name*, or all)."""
+        for key in [k for k in self._kept if name in (None, k)]:
+            client, loop, _when = self._kept.pop(key)
+            if loop is asyncio.get_running_loop():
+                await client.logout()
+
+    async def _with_connection(self, acc, work):
+        """Run ``await work(client)`` on a connection for *acc*. When a
+        reused connection turns out dead in the middle, the work is done
+        again once on a new one: every sync step can be repeated."""
+        while True:
+            client = await self._imap(acc)
+            reused, ok = client.reused, False
+            try:
+                result = await work(client)
+                ok = True
+                return result
+            except (ConnectionError, asyncio.IncompleteReadError):
+                if not reused:
+                    raise
+                log.info("account %r: the reused connection died, connecting "
+                         "again", acc.name)
+            finally:
+                await self._release(acc, client, ok)
 
     async def fetch_older(self, ref, count=WINDOW):
         """Download up to *count* (None: all) older messages of one folder;
@@ -458,13 +525,10 @@ class App:
                         if a.name == account), None)
             if acc is None:
                 raise CliError("unknown account: %s" % account)
-            client = await self._imap(acc)
-            try:
-                res = await fetch_older(arch, fid, client,
-                                        utf7.decode(info["remote_name"]),
-                                        count=count)
-            finally:
-                await client.logout()
+            res = await self._with_connection(
+                acc, lambda client: fetch_older(
+                    arch, fid, client, utf7.decode(info["remote_name"]),
+                    count=count))
             if res.skipped:
                 raise CliError("folder changed on the server; run 'espedy sync' "
                                "first")

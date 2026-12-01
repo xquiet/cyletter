@@ -142,7 +142,7 @@ Reason: keeps the PST-like single portable file. Cost: changing passphrase on a
 huge archive is slow. Revisit if that hurts (wrapped master key needs a
 plaintext header, which SQLCipher can provide via `cipher_plaintext_header_size`).
 
-Messages are stored zlib-compressed per message (`raw_codec`) when that saves at
+Messages are stored zlib-compressed per message (`message_raw.codec`) when that saves at
 least 10%; the raw bytes returned by `raw_message` are always identical to what
 the server sent.
 
@@ -156,6 +156,24 @@ gets only its newest 25 messages, and this is the lowest UID downloaded;
 sync never fetches below it, "load older" lowers it. NULL means nothing
 older was left on the server, which is what version 2 folders get (they were
 mirrored in full).
+Version 4 (2026-12-01) moves the message bytes from `message.raw` /
+`message.raw_codec` to their own table `message_raw(message_id, codec, raw)`,
+deleted with its message by the foreign key. A change of flags or folder
+rewrites the message row, and with the bytes in it that rewrote the whole
+mail (190 ms for a 28 MB message, now under 1 ms). The migration copies the
+bytes and drops the two columns in one explicit transaction (`BEGIN
+IMMEDIATE` ... `COMMIT`): a step that fails rolls everything back and the file
+stays at its old version. It took 3.2 s for 101,000 small messages; the file
+grows until its free pages are used again (232 MB to 360 MB in that run), and
+it needs about that much free disk space while it runs.
+
+A read-only open upgrades nothing. It accepts the formats in
+`schema.READABLE_VERSIONS` (3 and 4), so archive files exported before
+version 4 still open, and reads the bytes from where that format keeps them.
+
+Indexes added later (`schema.LATE_INDEXES`, so far `message(folder_id, flags)`
+for the unread counts) are not a new version: a writable open creates the
+missing ones, an older espedy ignores them.
 
 ### Local archives (2026-11-19, first step)
 

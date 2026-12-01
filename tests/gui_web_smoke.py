@@ -821,6 +821,28 @@ def main():
           and "cop" in win.status.text(), win.status.text())
     del win.choose_folder
 
+    # a large message is parsed behind a popup, not on the UI thread
+    big = arch.add_message(inbox, MAIL + b"<p>" + b"x" * (2 * 1024 * 1024) + b"</p>",
+                           uid=501)
+    behind = []
+    real_blocking = win._run_blocking
+
+    def blocking(message, fn, cancellable=False):
+        behind.append((message, threading.current_thread().name))
+        return real_blocking(message, fn, cancellable)
+    win._run_blocking = blocking
+    win.show_folder(inbox)
+    win.show_message(big)
+    check("large message opens through the waiting popup",
+          len(behind) == 1 and "large message (2.0 MB)" in behind[0][0]
+          and win.current_message == big
+          and "Quarterly wumpus" in win.current_rendered.subject, behind)
+    win.show_message([r.data() for r in win.table._rows if r.data() != big][0])
+    check("a normal message does not", len(behind) == 1)
+    win._run_blocking = real_blocking
+    arch.delete_message(big)
+    win.show_folder(inbox)
+
     # Message > Search all mail...: the list shows the matches until a
     # folder is picked; a sync or an action keeps the search on screen
     win._popup = lambda msg, *a, **k: "wumpus"

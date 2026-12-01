@@ -24,7 +24,8 @@ from .config import (LOG_LEVELS, MAX_SEND_DELAY, MAX_SYNC_EVERY, SYNC_AFTER_CHAN
                      load_accounts, load_preferences, save_preferences)
 from .logsetup import register_secret, run_async, wire_trace
 from espedy.core.sync.actions import ActionError
-from .viewmodel import SLOT, EventGuard, MailViewModel, SyncRunner, _human
+from .viewmodel import (SLOT, EventGuard, LoopThread, MailViewModel, SyncRunner,
+                        _human)
 
 _log = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ class MainWindow:
         self._older_fn = older_fn or self._default_older
         self.auto_sync = auto_sync
         self.search_text = None         # set while the list shows a search
+        self._session = None            # (LoopThread, App) the syncs run on
         self.sync_requested = False
         self.sync_full = False          # the requested sync is a full one
         self._sync_prefs = None         # (sync_after_change, sync_every), cached
@@ -279,6 +281,15 @@ class MainWindow:
                     self.table.selectItem(item)
                     break
 
+    def _render_large(self, raw, size):
+        from espedy.core.mime import render_message
+        rendered, exc = self._run_blocking(
+            "Opening a large message (%s)..." % _human(size),
+            lambda cancel, log: render_message(raw))
+        if exc is not None:             # render_message does not raise; be sure
+            raise exc
+        return rendered
+
     def clear_reader(self):
         self.current_message = None
         self.current_rendered = None
@@ -289,7 +300,15 @@ class MainWindow:
         self._fill_attachments(None)
 
     def show_message(self, message_id):
-        r = self.vm.open_message(message_id, mark_read=True)
+        size = self.vm.message_size(message_id)
+        if size >= self.vm.LARGE_MESSAGE:
+            # parsed on another thread behind a small popup: the window
+            # keeps answering instead of freezing for the length of it
+            r = self.vm.open_message(
+                message_id, mark_read=True,
+                render=lambda raw: self._render_large(raw, size))
+        else:
+            r = self.vm.open_message(message_id, mark_read=True)
         self.current_message = message_id
         self.current_rendered = r
         # remote content stays blocked unless the user said "always" for
@@ -596,6 +615,8 @@ class MainWindow:
                 if w == b_remove:
                     fill()
         dlg.destroy()
+        # a kept connection is signed in as the account was before
+        self.drop_connections()
 
     def _accounts(self):
         try:
@@ -1074,15 +1095,41 @@ class MainWindow:
                    out=lambda *a: log.append(" ".join(str(x) for x in a)),
                    opener=self.app.opener)
 
+    def _sync_session(self):
+        """``(loop thread, App)`` that every sync of this window runs on:
+        one event loop and one App for the window's life, so the IMAP
+        connections are kept between syncs (`App.keep_connections`)."""
+        if self._session is None:
+            app = self._quiet_app([])
+            app.keep_connections = True
+            self._session = (LoopThread(), app)
+        return self._session
+
     def _default_sync(self):
-        run_async(self._quiet_app([]).sync())
+        loop, app = self._sync_session()
+        loop.run(app.sync())
 
     def _default_quick_sync(self):
-        run_async(self._quiet_app([]).sync(quick=True))
+        loop, app = self._sync_session()
+        loop.run(app.sync(quick=True))
 
     def _default_older(self, folder_id):
-        n = run_async(self._quiet_app([]).fetch_older(folder_id))
-        return "%d older message(s) downloaded" % n
+        loop, app = self._sync_session()
+        return "%d older message(s) downloaded" % loop.run(app.fetch_older(folder_id))
+
+    def drop_connections(self, close=False):
+        """Log out of the kept IMAP connections: an account changed or went
+        away, or (*close*) the window is closing."""
+        if self._session is None:
+            return
+        loop, app = self._session
+        try:
+            loop.run(app.close_connections(), timeout=5)
+        except Exception as exc:        # leaving anyway
+            _log.info("kept connections not closed cleanly: %s", type(exc).__name__)
+        if close:
+            loop.close()
+            self._session = None
 
     def _reported(self, fn, keep=True):
         """Run *fn* (on the worker thread) and keep what it logged for
@@ -1942,6 +1989,7 @@ class MainWindow:
             if not guard(self.handle, self.dlg.waitForEvent(500)):
                 break
         _log.info("main window closed")
+        self.drop_connections(close=True)
         self.vm.close_attached()
         self.dlg.destroy()
         self.temp.cleanup()

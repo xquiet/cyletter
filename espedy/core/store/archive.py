@@ -69,6 +69,9 @@ class Archive:
         self._salt = salt
         self._depth = 0
         self.has_fts = self._probe_fts()
+        # a format 3 file opened read-only still has the bytes in the row
+        self._raw_in_row = conn.execute(
+            "PRAGMA user_version").fetchone()[0] < 4
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -143,7 +146,7 @@ class Archive:
                 if readonly:
                     conn.execute("PRAGMA query_only = ON")
                     version = conn.execute("PRAGMA user_version").fetchone()[0]
-                    if version != schema.SCHEMA_VERSION:
+                    if version not in schema.READABLE_VERSIONS:
                         raise ArchiveError(
                             "archive format %d cannot be opened read-only by "
                             "this espedy (%d)" % (version, schema.SCHEMA_VERSION))
@@ -173,15 +176,29 @@ class Archive:
                                % (version, schema.SCHEMA_VERSION))
         if version == schema.SCHEMA_VERSION:
             return
-        with conn:
+        # One explicit transaction for all of it: the sqlite3 module opens
+        # none by itself before a schema statement, and a step that fails
+        # half way (disk full while the message bytes are moved) must leave
+        # the archive exactly as it was, at its old version.
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
             while version < schema.SCHEMA_VERSION:
                 log.info("migrating archive format %d to %d", version, version + 1)
-                log.debug("migration SQL: %s", schema.MIGRATIONS[version])
-                conn.execute(schema.MIGRATIONS[version])
+                steps = schema.MIGRATIONS[version]
+                for statement in (steps,) if isinstance(steps, str) else steps:
+                    log.debug("migration SQL: %s", statement)
+                    conn.execute(statement)
                 version += 1
             conn.execute("UPDATE meta SET value = ? WHERE key = 'format_version'",
                          (str(version),))
             conn.execute("PRAGMA user_version = %d" % version)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            log.error("archive migration failed; the archive is unchanged")
+            raise
+        log.info("archive is now format %d", version)
 
     def make_portable(self):
         """Leave WAL mode: the file then stands alone, and a read-only open
@@ -397,13 +414,16 @@ class Archive:
             cur = self._conn.execute(
                 "INSERT INTO message(folder_id, uid, modseq, rfc822_hash, size, "
                 "date, subject, sender, recipients, msgid, in_reply_to, flags, "
-                "preview, has_attach, raw_codec, raw) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "preview, has_attach) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (folder_id, uid, modseq, info.rfc822_hash, info.size,
                  info.date, info.subject, info.sender, info.recipients,
                  info.msgid, info.in_reply_to, flags, info.preview,
-                 int(info.has_attach), codec, blob))
+                 int(info.has_attach)))
             mid = cur.lastrowid
+            self._conn.execute(
+                "INSERT INTO message_raw(message_id, codec, raw) VALUES (?, ?, ?)",
+                (mid, codec, blob))
             if self.has_fts:
                 self._conn.execute(
                     "INSERT INTO message_fts(rowid, subject, sender, "
@@ -426,6 +446,12 @@ class Archive:
             "FROM message WHERE folder_id = ? ORDER BY date DESC, id DESC "
             "LIMIT ?", (folder_id, limit)).fetchall()
 
+    def message_size(self, message_id) -> int:
+        """Size in bytes of the message as received; 0 when it is gone."""
+        row = self._conn.execute(
+            "SELECT size FROM message WHERE id = ?", (message_id,)).fetchone()
+        return row[0] if row else 0
+
     def message_row(self, message_id):
         return self._conn.execute(
             "SELECT id, folder_id, uid, date, subject, sender, recipients, "
@@ -434,7 +460,9 @@ class Archive:
 
     def raw_message(self, message_id) -> bytes:
         row = self._conn.execute(
-            "SELECT raw_codec, raw FROM message WHERE id = ?",
+            "SELECT raw_codec, raw FROM message WHERE id = ?"
+            if self._raw_in_row else
+            "SELECT codec, raw FROM message_raw WHERE message_id = ?",
             (message_id,)).fetchone()
         if row is None:
             raise KeyError(message_id)
@@ -662,9 +690,10 @@ class Archive:
         log.info("rebuilding the search index")
         with self.transaction():
             self._conn.execute("DELETE FROM message_fts")
-            for mid, codec, raw in self._conn.execute(
-                    "SELECT id, raw_codec, raw FROM message").fetchall():
-                info = parse_info(_unpack(codec, raw))
+            # one message in memory at a time, not the whole archive
+            ids = [r[0] for r in self._conn.execute("SELECT id FROM message")]
+            for mid in ids:
+                info = parse_info(self.raw_message(mid))
                 self._conn.execute(
                     "INSERT INTO message_fts(rowid, subject, sender, "
                     "recipients, body) VALUES (?, ?, ?, ?, ?)",

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Toolkit-free state behind the main window: tree, list and reading pane."""
 
+import asyncio
 import html as _html
 import json
 import logging
@@ -18,6 +19,8 @@ from espedy.core.smtp import describe_wait
 from espedy.core.store import local
 from espedy.core.sync import actions
 from espedy.core.textsafe import menu_label, safe_label, strip_controls
+
+from .logsetup import _loop_exception as logsetup_loop_exception
 
 LIST_LIMIT = 2000
 SLOT = 1 << 40          # ids of the n-th attached archive file start at n * SLOT
@@ -224,11 +227,25 @@ class MailViewModel:
         return folder_id is not None and not self.is_read_only(folder_id) and \
             self.archive.folder_floor(folder_id) is not None
 
-    def open_message(self, message_id, mark_read=False) -> RenderedMessage:
+    LARGE_MESSAGE = 2 * 1024 * 1024     # parsing this much is worth a thread
+
+    def message_size(self, message_id) -> int:
+        arch, inner, _slot = self._at(message_id)
+        return arch.message_size(inner)
+
+    def open_message(self, message_id, mark_read=False,
+                     render=render_message) -> RenderedMessage:
+        """*render*: what turns the raw bytes into a RenderedMessage. The
+        window passes one that parses a large message on another thread, so
+        the bytes are read here (the archive belongs to this thread) and
+        only the parsing leaves it."""
         arch, inner, slot = self._at(message_id)
-        rendered = render_message(arch.raw_message(inner))
+        rendered = render(arch.raw_message(inner))
         if mark_read and not slot:
             actions.mark_read(self.archive, message_id)
+        # reply, forward and edit start from the message on screen: keep
+        # its parsed form instead of parsing the same bytes again
+        self._opened = (message_id, rendered)
         return rendered
 
     def _writable(self, *idents):
@@ -398,8 +415,12 @@ class MailViewModel:
         sender = account_cfg.sender_address()
         if kind == "new" or message_id is None:
             return Draft(from_addr=sender)
-        arch, inner, _slot = self._at(message_id)
-        original = render_message(arch.raw_message(inner))
+        opened_id, opened = getattr(self, "_opened", (None, None))
+        if opened_id == message_id:
+            original = opened
+        else:
+            arch, inner, _slot = self._at(message_id)
+            original = render_message(arch.raw_message(inner))
         if kind == "forward":
             return make_forward(original, sender)
         if kind == "edit":
@@ -677,6 +698,34 @@ class SyncRunner:
         self._thread = threading.Thread(target=work, daemon=True)
         self._thread.start()
         return True
+
+
+class LoopThread:
+    """One asyncio event loop on a thread of its own, for as long as the
+    window lives. Every sync runs on it, so what a sync leaves open (the
+    IMAP connection of an account) is still usable by the next one: a loop
+    made per sync would take its connections with it."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self.loop.set_exception_handler(logsetup_loop_exception)
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="espedy-sync-loop")
+        self._thread.start()
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_forever()
+
+    def run(self, coro, timeout=None):
+        """Run *coro* on the loop and wait for it (from any other thread)."""
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def close(self):
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self._thread.join(5)
+        if not self._thread.is_alive():
+            self.loop.close()
 
 
 class EventGuard:

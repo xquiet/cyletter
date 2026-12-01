@@ -714,3 +714,82 @@ def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
             assert arch.find_account("home") is None and arch.outbox_items() == []
         assert len(server.srv.boxes["INBOX"].msgs) == 1     # the server keeps its mail
         assert run("account", "remove", "home", secrets=secrets) == 1
+
+
+def test_window_syncs_reuse_the_imap_connection(tmp_path, env, monkeypatch):
+    """The window syncs after every action; on one long-lived loop the
+    connection of an account is kept instead of signing in each time."""
+    from espedy.app.viewmodel import LoopThread
+    run, lines, home = env
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        server.deliver("INBOX", MAIL)
+        assert run("init", secrets=secrets) == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), secrets=secrets) == 0
+
+        def logins():
+            return sum(" LOGIN " in l for l in server.srv.log)
+        # the command line connects and logs out every time, as before
+        assert run("sync", secrets=secrets) == 0 and run("sync", secrets=secrets) == 0
+        assert logins() == 2
+        del server.srv.log[:]
+
+        app = cli.App(Paths.default(), secrets, out=lines.append)
+        app.keep_connections = True
+        loop = LoopThread()
+        try:
+            for _ in range(3):
+                loop.run(app.sync(), 20)
+            assert logins() == 1                    # one sign-in for three syncs
+            assert sum(" NOOP" in l for l in server.srv.log) == 2   # asked if alive
+
+            # the server drops the connection while it is kept: noticed, replaced
+            def drop():
+                for w in list(server.srv.writers):
+                    w.close()
+            server.loop.call_soon_threadsafe(drop)
+            import time as _time
+            _time.sleep(0.2)
+            server.deliver("INBOX", MAIL)
+            lines.clear()
+            loop.run(app.sync(), 20)
+            assert logins() == 2 and any("+1" in l for l in lines), lines
+
+            # it dies in the middle of a sync: the sync is done again once
+            real = cli.sync_account
+            failed = []
+
+            async def dies_once(arch, acc_id, client, **kw):
+                if client.reused and not failed:
+                    failed.append(1)
+                    raise ConnectionResetError("gone")
+                return await real(arch, acc_id, client, **kw)
+            monkeypatch.setattr(cli, "sync_account", dies_once)
+            loop.run(app.sync(), 20)
+            assert failed == [1] and logins() == 3
+            monkeypatch.setattr(cli, "sync_account", real)
+
+            # a connection kept too long is not trusted
+            monkeypatch.setattr(cli.App, "KEEP_SECONDS", 0)
+            loop.run(app.sync(), 20)
+            assert logins() == 4
+            monkeypatch.setattr(cli.App, "KEEP_SECONDS", 240)
+
+            # a failed sync never leaves its connection behind
+            async def broken(arch, acc_id, client, **kw):
+                raise cli.CliError("boom")
+            monkeypatch.setattr(cli, "sync_account", broken)
+            with pytest.raises(cli.CliError):
+                loop.run(app.sync(), 20)
+            assert app._kept == {}
+            monkeypatch.setattr(cli, "sync_account", real)
+
+            loop.run(app.sync(), 20)
+            before = sum(" LOGOUT" in l for l in server.srv.log)
+            loop.run(app.close_connections(), 20)
+            assert app._kept == {}
+            assert sum(" LOGOUT" in l for l in server.srv.log) == before + 1
+        finally:
+            loop.close()

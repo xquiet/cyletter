@@ -416,7 +416,9 @@ def test_readonly_open_cannot_change_the_file(arch, tmp_path):
 def test_readonly_open_refuses_another_format(arch, tmp_path, monkeypatch):
     from espedy.core.store import ArchiveError, schema
     out = exported(arch, tmp_path)
+    # a later espedy whose format this file is not, and cannot be read as
     monkeypatch.setattr(schema, "SCHEMA_VERSION", schema.SCHEMA_VERSION + 1)
+    monkeypatch.setattr(schema, "READABLE_VERSIONS", (schema.SCHEMA_VERSION,))
     monkeypatch.setitem(schema.MIGRATIONS, schema.SCHEMA_VERSION - 1,
                         "ALTER TABLE folder ADD COLUMN extra INTEGER;")
     before = out.read_bytes()

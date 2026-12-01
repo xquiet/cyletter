@@ -368,3 +368,27 @@ def test_search_gives_list_rows_newest_first(vm, monkeypatch):
     monkeypatch.setattr(type(vm), "SEARCH_LIMIT", 1)
     rows, truncated = vm.search("wumpus")
     assert len(rows) == 1 and truncated
+
+
+def test_opened_message_is_parsed_once_for_a_reply(vm, monkeypatch):
+    from espedy.app import viewmodel
+    from espedy.app.config import AccountConfig
+    calls = []
+    real = viewmodel.render_message
+
+    def counting(raw):
+        calls.append(len(raw))
+        return real(raw)
+    monkeypatch.setattr(viewmodel, "render_message", counting)
+    cfg = AccountConfig("home", "h", "u", email="me@x.org", smtp_host="s")
+    first, second = [r[0] for r in vm.archive.list_messages(vm.ids["inbox"])][:2]
+    seen = []
+    r = vm.open_message(first, render=lambda raw: seen.append(raw) or real(raw))
+    assert len(seen) == 1 and calls == []           # the caller's renderer was used
+    assert vm.message_size(first) == len(seen[0])
+    reply = vm.prepare_draft("reply", cfg, first)
+    assert calls == [] and reply.subject.startswith("Re:")      # not parsed again
+    assert vm.prepare_draft("forward", cfg, first).subject.startswith("Fwd:")
+    vm.prepare_draft("reply", cfg, second)          # another message: parsed
+    assert len(calls) == 1
+    assert r.subject and vm.message_size(999999) == 0
