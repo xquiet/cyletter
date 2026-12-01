@@ -87,12 +87,21 @@ class AccountConfig:
             raise ConfigError("smtp_security 'none' needs allow_insecure = true")
 
 
+# What the GUI syncs after the user changed a message (read, flag, move,
+# delete): "changed" the folders the change touched plus the inbox, "all"
+# every folder of every account, "manual" nothing until the next sync.
+SYNC_AFTER_CHANGE = ("changed", "all", "manual")
+MAX_SYNC_EVERY = 24 * 60
+
+
 @dataclass
 class Preferences:
     """Profile-wide settings, the [preferences] table of config.toml."""
     delay_send: bool = False         # hold every new message before sending it
     send_delay: int = 60             # seconds a held message waits
     log_level: str = "INFO"          # level of the profile log (LOG_LEVELS)
+    sync_after_change: str = "changed"   # what a change to a message syncs
+    sync_every: int = 10             # minutes between full syncs; 0: never
 
     @property
     def default_delay(self):
@@ -104,6 +113,12 @@ class Preferences:
         check_delay(self.send_delay)
         if self.log_level not in LOG_LEVELS:
             raise ConfigError("log_level must be one of %s" % ", ".join(LOG_LEVELS))
+        if self.sync_after_change not in SYNC_AFTER_CHANGE:
+            raise ConfigError("sync_after_change must be one of %s"
+                              % ", ".join(SYNC_AFTER_CHANGE))
+        if isinstance(self.sync_every, bool) or not isinstance(self.sync_every, int) \
+                or not 0 <= self.sync_every <= MAX_SYNC_EVERY:
+            raise ConfigError("sync_every must be 0 to %d minutes" % MAX_SYNC_EVERY)
 
 
 def check_delay(seconds):

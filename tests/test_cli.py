@@ -362,7 +362,10 @@ def test_settings_survive_account_changes_and_reject_bad_values(tmp_path):
     assert [a.name for a in load_accounts(path)] == ["a"]
     for bad in ('delay_send = "yes"', "send_delay = -1", "send_delay = 99999999",
                 "send_delay = true", "send_delay = 1.5", 'log_level = "debug"',
-                'log_level = "TRACE"', "log_level = 10", "evil = 1"):
+                'log_level = "TRACE"', "log_level = 10", "evil = 1",
+                'sync_after_change = "sometimes"', "sync_after_change = 1",
+                "sync_every = -1", "sync_every = 1441", "sync_every = true",
+                "sync_every = 2.5"):
         path.write_text("[preferences]\n%s\n" % bad)
         with pytest.raises(ConfigError):
             load_preferences(path)
@@ -383,7 +386,8 @@ def test_delayed_sending(tmp_path, env, monkeypatch, capsys):
                    "--smtp-security", "tls", secrets=secrets) == 0
         lines.clear()
         assert run("settings", secrets=secrets) == 0
-        assert lines == ["delay_send = false", "send_delay = 60", "log_level = INFO"]
+        assert lines == ["delay_send = false", "send_delay = 60", "log_level = INFO",
+                         "sync_after_change = changed", "sync_every = 10"]
         assert run("settings", "--delay-send", secrets=secrets) == 0
         assert run("settings", "--send-delay", "-3", secrets=secrets) == 1
         assert "send delay" in capsys.readouterr().err
@@ -425,7 +429,8 @@ def test_delayed_sending(tmp_path, env, monkeypatch, capsys):
                    secrets=secrets) == 0
         lines.clear()
         assert run("settings", secrets=secrets) == 0
-        assert lines == ["delay_send = false", "send_delay = 30", "log_level = INFO"]
+        assert lines[:3] == ["delay_send = false", "send_delay = 30",
+                             "log_level = INFO"]
 
 
 class FakeBackend:
@@ -484,7 +489,7 @@ def test_one_failing_account_does_not_stop_the_others(env, monkeypatch, capsys):
                    "--port", "1", secrets=secrets) == 0
     synced = []
 
-    async def sync_one(self, arch, acc):
+    async def sync_one(self, arch, acc, quick=False):
         if acc.name == "down":
             raise ConnectionRefusedError("nobody home")
         synced.append(acc.name)
@@ -525,3 +530,42 @@ def test_fetch_older_takes_an_int_as_a_folder_id_only(env):
     assert asyncio.run(app.fetch_older(target)) == 0
     with pytest.raises(cli.CliError, match="local folder"):
         asyncio.run(app.fetch_older(str(target)))
+
+
+def test_sync_settings_and_quick_sync(tmp_path, env, monkeypatch):
+    run, lines, home = env
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        server.srv.box("Other")
+        server.deliver("INBOX", MAIL)
+        assert run("init", secrets=secrets) == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), secrets=secrets) == 0
+        assert run("settings", "--sync-after-change", "all", "--sync-every", "0",
+                   secrets=secrets) == 0
+        assert lines[-2:] == ["sync_after_change = all", "sync_every = 0"]
+        assert run("settings", "--sync-every", "5000", secrets=secrets) == 1
+        assert run("sync", secrets=secrets) == 0
+
+        # nothing queued: a quick sync does not even connect
+        del server.srv.log[:]
+        lines.clear()
+        assert run("sync", "--quick", secrets=secrets) == 0
+        assert server.srv.log == [] and lines == []
+
+        # a queued change: pushed, and only its folder (the inbox) is pulled
+        assert run("flag", "1", secrets=secrets) == 0
+        server.deliver("Other", MAIL)
+        server.deliver("INBOX", MAIL)
+        lines.clear()
+        assert run("sync", "--quick", secrets=secrets) == 0
+        selected = [l.split()[2].strip('"') for l in server.srv.log if " SELECT " in l]
+        assert set(selected) == {"INBOX"}, selected
+        assert any("pushed 1 change" in l for l in lines)
+        assert any(l.split()[:2] == ["INBOX", "+1"] for l in lines), lines
+        assert not any(l.split()[:1] == ["Other"] for l in lines)
+        # the full sync still brings the rest
+        lines.clear()
+        assert run("sync", secrets=secrets) == 0
+        assert any(l.split()[:2] == ["Other", "+1"] for l in lines), lines

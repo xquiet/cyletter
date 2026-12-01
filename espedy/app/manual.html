@@ -94,24 +94,32 @@ archive file</b> or quit.</li>
 </ul>
 
 <h2>Synchronising</h2>
-<p><b>File &gt; Sync now</b> synchronises all accounts. espedy also starts a
-synchronisation by itself after you add an account, change or send a message,
-and when held mail falls due. It sends your changes and the
-outbox first, then downloads new mail. The server is always right: a message
-deleted on the server disappears here too.</p>
+<p><b>File &gt; Sync now</b> synchronises all accounts: it sends your changes and
+the outbox first, then downloads new mail from every folder. espedy does the
+same by itself when it starts, after you add an account, and every 10 minutes.
+The server is always right: a message deleted on the server disappears here
+too.</p>
+<p>After you change a message (read, flag, move, delete) or send one, and when
+held mail falls due, espedy runs a quick synchronisation: it sends the change
+and refreshes only the folders it touched and the inbox. New mail in other
+folders shows at the next full synchronisation. <b>File &gt; Preferences...</b>
+changes both: what happens after a change (the quick synchronisation, a full
+one, or nothing until the next synchronisation) and how often all folders are
+checked (0 minutes turns that off, also at start).</p>
 <p>When something goes wrong, the status line says so. <b>File &gt; Sync report</b>
 shows what the last run did.</p>
 
 <h2>Preferences and the log</h2>
-<p><b>File &gt; Preferences...</b> sets how outgoing mail is held and how much the
-log records (<b>Log level</b>). The log is a text file that helps find out what
+<p><b>File &gt; Preferences...</b> sets how outgoing mail is held, when espedy
+synchronises (see Synchronising) and how much the log records (<b>Log level</b>). The log is a text file that helps find out what
 went wrong; <b>File &gt; Open log folder</b> shows it. It never contains passwords,
 subjects, addresses or message text, so you can attach it to a bug report.</p>
 
 <h2>Command line</h2>
 <p>Everything also works from a terminal, for example:</p>
 <ul>
-<li><code>espedy sync</code>: synchronise all accounts.</li>
+<li><code>espedy sync</code>: synchronise all accounts; <code>--quick</code> only
+sends, pushes your changes and refreshes the folders they touch and the inbox.</li>
 <li><code>espedy folders</code>, <code>espedy list INBOX</code>,
 <code>espedy show ID</code>, <code>espedy search WORDS</code>: browse the archive.</li>
 <li><code>espedy compose --to ADDRESS -m TEXT</code>, <code>espedy reply ID</code>,

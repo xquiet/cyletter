@@ -151,8 +151,15 @@ of the tests, not from a real server.
 - **The list query is limited in SQL** (`Archive.newest_messages`):
   36 ms instead of 877 ms for the 2,000 rows shown of 95,000.
 
-Still open: every user action starts a full sync of all accounts on a new
-connection; the raw message lives in the `message` row, so a flag change
+- **A user action no longer starts a full sync.** The window runs a quick
+  sync (`App.sync(quick=True)`, `espedy sync --quick`): send what is due,
+  push the queue, pull only the folders the queued work touches plus INBOX;
+  an account with nothing queued is not contacted. A full sync runs at
+  start (new), on File > Sync now and every `sync_every` minutes (default 10).
+  Both are preferences (`sync_after_change`: `changed`, `all`, `manual`;
+  `sync_every`, 0 for never), in File > Preferences and `espedy settings`.
+
+Still open: each sync opens a new connection; the raw message lives in the `message` row, so a flag change
 rewrites it; `render_message` runs on the UI thread; commit cost on a real
 disk (`synchronous=FULL`) is not measured.
 

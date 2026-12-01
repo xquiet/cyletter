@@ -19,7 +19,8 @@ from espedy.core.urls import describe_link
 
 from .cli import App, CliError
 from . import about, logsetup
-from .config import (LOG_LEVELS, MAX_SEND_DELAY, ConfigError, Preferences,
+from .config import (LOG_LEVELS, MAX_SEND_DELAY, MAX_SYNC_EVERY, SYNC_AFTER_CHANGE,
+                     ConfigError, Preferences,
                      load_accounts, load_preferences, save_preferences)
 from .logsetup import register_secret, run_async, wire_trace
 from espedy.core.sync.actions import ActionError
@@ -54,9 +55,13 @@ class MainWindow:
         self.vm = vm or MailViewModel(archive)
         self.runner = SyncRunner()
         self._sync_fn = sync_fn or self._default_sync
+        self._quick_fn = None           # default: App.sync(quick=True)
         self._older_fn = older_fn or self._default_older
         self.auto_sync = auto_sync
         self.sync_requested = False
+        self.sync_full = False          # the requested sync is a full one
+        self._sync_prefs = None         # (sync_after_change, sync_every), cached
+        self.last_full_sync = time.monotonic()
         self.sync_started = 0.0         # held mail due after this still needs a sync
         self.next_send_at = None        # when the next held message falls due
         self.sync_log = []
@@ -467,7 +472,7 @@ class MainWindow:
                 continue
             self.reload_tree()
             self.set_status("account %s added" % cfg.name)
-            self.sync_requested = self.auto_sync
+            self.request_sync(full=True)
             return
 
     # -- local archives ----------------------------------------------------
@@ -860,6 +865,9 @@ class MainWindow:
     def _default_sync(self):
         run_async(self._quiet_app([]).sync())
 
+    def _default_quick_sync(self):
+        run_async(self._quiet_app([]).sync(quick=True))
+
     def _default_older(self, folder_id):
         n = run_async(self._quiet_app([]).fetch_older(folder_id))
         return "%d older message(s) downloaded" % n
@@ -899,7 +907,9 @@ class MainWindow:
             self.show_folder(self.current_folder, keep_message=self.current_message)
         self.set_status("%s; %d change(s) waiting for sync" % (
             text, self.vm.pending_changes()))
-        self.sync_requested = self.auto_sync
+        mode = self.sync_prefs()[0]
+        if mode != "manual":            # "manual": they go with the next sync
+            self.request_sync(full=(mode == "all"))
 
     def act_on_message(self, verb, mid=None, folder_id=None):
         """Apply *verb* to message *mid* (default: the one being read).
@@ -1054,7 +1064,8 @@ class MainWindow:
             self.schedule_send()
         else:
             self.set_status("queued for sending; %s" % self.vm.outbox_summary())
-            self.sync_requested = self.auto_sync
+            # mail goes out at once whatever the preference says about changes
+            self.request_sync(full=(self.sync_prefs()[0] == "all"))
 
     def preferences(self) -> Preferences:
         try:
@@ -1156,6 +1167,13 @@ class MainWindow:
         dlg.destroy()
         return queued
 
+    SYNC_AFTER_LABELS = (
+        ("changed", "Sync the changed folders and the inbox"),
+        ("all", "Sync all folders of all accounts"),
+        ("manual", "Wait for the next sync"),
+    )
+    assert tuple(v for v, _l in SYNC_AFTER_LABELS) == SYNC_AFTER_CHANGE
+
     def preferences_dialog(self):
         yui, f = self.yui, self.factory
         prefs = self.preferences()
@@ -1167,8 +1185,17 @@ class MainWindow:
         secs = f.createIntField(box, "Hold for (seconds)", 0, MAX_SEND_DELAY,
                                 prefs.send_delay)
         f.createLabel(box, "While a message is held, Compose > Outbox can cancel it.")
-        f.createLabel(box, "Log")
         from manatools.aui.yui_common import YItem
+        f.createLabel(box, "Sync")
+        after = f.createComboBox(box, "&After a change to a message (read, flag, "
+                                 "move, delete)")
+        after.addItems([YItem(label, selected=(value == prefs.sync_after_change))
+                        for value, label in self.SYNC_AFTER_LABELS])
+        every = f.createIntField(box, "Check all folders for new mail &every "
+                                 "(minutes, 0 = never)", 0, MAX_SYNC_EVERY,
+                                 prefs.sync_every)
+        f.createLabel(box, "File > Sync now always syncs everything.")
+        f.createLabel(box, "Log")
         level = f.createComboBox(box, "Log &level")
         level.addItems([YItem(x, selected=(x == prefs.log_level)) for x in LOG_LEVELS])
         error = f.createLabel(box, "")
@@ -1190,12 +1217,18 @@ class MainWindow:
                 item = level.selectedItem()
                 if item is not None and item.label() in LOG_LEVELS:
                     prefs.log_level = item.label()
+                item = after.selectedItem()
+                chosen = {label: value for value, label in self.SYNC_AFTER_LABELS}
+                if item is not None and item.label() in chosen:
+                    prefs.sync_after_change = chosen[item.label()]
+                prefs.sync_every = int(every.value())
                 try:
                     save_preferences(self.app.paths.config_file, prefs)
                 except (ConfigError, OSError) as exc:
                     error.setText(safe_label("cannot save: %s" % exc))
                     continue
                 logsetup.set_level(prefs.log_level)
+                self._sync_prefs = None             # read again
                 self.set_status("preferences saved")
                 break
         dlg.destroy()
@@ -1268,12 +1301,40 @@ class MainWindow:
         """Remember when the next held message falls due."""
         self.next_send_at = self.vm.next_send_due(self.sync_started)
 
-    def start_sync(self):
+    def sync_prefs(self):
+        """``(sync_after_change, sync_every)`` from the preferences, read
+        once and again after File > Preferences saved them."""
+        if self._sync_prefs is None:
+            prefs = self.preferences()
+            self._sync_prefs = (prefs.sync_after_change, prefs.sync_every)
+        return self._sync_prefs
+
+    def _has_accounts(self) -> bool:
+        try:
+            return bool(load_accounts(self.app.paths.config_file))
+        except ConfigError:
+            return False
+
+    def request_sync(self, full=False):
+        """Ask for a sync at the next tick (nothing when auto sync is off).
+        A quick one covers only the queued work, see `App.sync`; a full one
+        asked for meanwhile is not downgraded."""
+        self.sync_requested = self.auto_sync
+        self.sync_full = self.sync_full or (full and self.auto_sync)
+
+    def start_sync(self, full=True):
         started = time.time()
-        if self.runner.start(lambda: self._reported(self._sync_fn)):
-            _log.info("sync started")
+        fn = self._sync_fn
+        if not full:
+            # a replaced sync function (tests) also serves as the quick one
+            fn = self._quick_fn or (self._default_quick_sync
+                                    if fn == self._default_sync else fn)
+        if self.runner.start(lambda: self._reported(fn)):
+            _log.info("%s sync started", "full" if full else "quick")
             self.sync_started = started
-            self.set_status("syncing...")
+            if full:
+                self.last_full_sync = time.monotonic()
+            self.set_status("syncing..." if full else "syncing the changes...")
 
     def poll_sync(self):
         if self.runner.done.is_set():
@@ -1339,9 +1400,16 @@ class MainWindow:
                     and time.time() >= self.next_send_at and not self.runner.running):
                 self.next_send_at = None
                 self.sync_requested = True      # held mail fell due: send it
+            every = self.sync_prefs()[1] * 60
+            if (self.auto_sync and every and not self.runner.running
+                    and time.monotonic() - self.last_full_sync >= every):
+                if self._has_accounts():
+                    self.request_sync(full=True)    # the periodic check for new mail
+                else:
+                    self.last_full_sync = time.monotonic()
             if self.sync_requested and not self.runner.running:
-                self.sync_requested = False
-                self.start_sync()
+                full, self.sync_requested, self.sync_full = self.sync_full, False, False
+                self.start_sync(full=full)
         elif et == yui.YEventType.MenuEvent:
             item = ev.item()
             if self.ctx_actions and self.context_pick(item):
@@ -1449,6 +1517,9 @@ class MainWindow:
             return
         if not load_accounts(self.app.paths.config_file):
             self.act_add_account()
+        else:
+            # the first periodic check is due at once: new mail at start
+            self.last_full_sync = float("-inf")
         guard = EventGuard(lambda: self.set_status("internal error, see the log"))
         while True:
             if not guard(self.handle, self.dlg.waitForEvent(500)):

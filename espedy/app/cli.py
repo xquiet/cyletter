@@ -25,7 +25,8 @@ from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
 from espedy.core.smtp import SmtpError, SmtpSender, describe_wait, send_outbox
 from espedy.core.sync import WINDOW, ActionError, actions, fetch_older, sync_account
 
-from .config import (LOG_LEVELS, AccountConfig, ConfigError, Paths, check_delay,
+from .config import (LOG_LEVELS, SYNC_AFTER_CHANGE, AccountConfig, ConfigError, Paths,
+                     check_delay,
                      load_accounts, load_preferences, save_accounts, save_preferences)
 from .logsetup import (choose_level, log_file, register_secret, run_async,
                        setup_logging)
@@ -193,7 +194,10 @@ class App:
                 a.name, a.username, a.host, a.port, a.security,
                 "  oauth2/" + a.oauth_provider if a.auth == "oauth2" else ""))
 
-    async def sync(self, names=None):
+    async def sync(self, names=None, quick=False):
+        """Sync the accounts. *quick*: only what the queued work needs: send
+        what is due, push the changes, and pull the folders they touch plus
+        the inbox; an account with nothing queued is not even contacted."""
         accounts = load_accounts(self.paths.config_file)
         if names:
             missing = set(names) - {a.name for a in accounts}
@@ -208,7 +212,7 @@ class App:
         with self.open_archive() as arch:
             for n, acc in enumerate(accounts):
                 try:
-                    await self._sync_one(arch, acc)
+                    await self._sync_one(arch, acc, quick)
                 except Exception as exc:
                     if first_error is None:
                         first_error = exc
@@ -220,14 +224,17 @@ class App:
         if first_error is not None:
             raise first_error
 
-    async def _sync_one(self, arch, acc):
+    async def _sync_one(self, arch, acc, quick=False):
         acc_id = arch.find_account(acc.name)
         if acc_id is None:
             acc_id = arch.add_account(acc.name, "imap")
+        if quick and not self._has_work(arch, acc, acc_id):
+            log.debug("account %r: nothing queued, quick sync skips it", acc.name)
+            return
         await self._send_one(arch, acc, acc_id)
         client = await self._imap(acc)
         try:
-            results = await sync_account(arch, acc_id, client)
+            results = await sync_account(arch, acc_id, client, changed_only=quick)
         finally:
             await client.logout()
         if results.push is not None and (results.push.done or results.push.dropped):
@@ -312,6 +319,17 @@ class App:
                           username=user, password=password,
                           ssl_context=self._ssl_context(acc),
                           allow_insecure=acc.allow_insecure)
+
+    @staticmethod
+    def _has_work(arch, acc, acc_id) -> bool:
+        """Something of this account waits for the server: a queued change,
+        a Sent copy to file, or mail that is due."""
+        if arch.pending_ops(acc_id) or arch.outbox_items(acc_id, state="sent"):
+            return True
+        now = time.time()
+        return acc.can_send and any(
+            i["send_after"] <= now
+            for i in arch.outbox_items(acc_id, state="queued"))
 
     async def _send_one(self, arch, acc, acc_id):
         if not acc.can_send or not arch.outbox_items(acc_id, state="queued"):
@@ -606,10 +624,16 @@ class App:
                     if held else "",
                     "   [%s]" % i["last_error"] if i["last_error"] else ""))
 
-    def settings(self, delay_send=None, send_delay=None, log_level=None):
+    def settings(self, delay_send=None, send_delay=None, log_level=None,
+                 sync_after_change=None, sync_every=None):
         """Show the preferences; change those given."""
         prefs = load_preferences(self.paths.config_file)
-        if delay_send is not None or send_delay is not None or log_level is not None:
+        given = (delay_send, send_delay, log_level, sync_after_change, sync_every)
+        if any(v is not None for v in given):
+            if sync_after_change is not None:
+                prefs.sync_after_change = sync_after_change
+            if sync_every is not None:
+                prefs.sync_every = sync_every
             if delay_send is not None:
                 prefs.delay_send = delay_send
             if send_delay is not None:
@@ -620,6 +644,8 @@ class App:
         self.out("delay_send = %s" % ("true" if prefs.delay_send else "false"))
         self.out("send_delay = %d" % prefs.send_delay)
         self.out("log_level = %s" % prefs.log_level)
+        self.out("sync_after_change = %s" % prefs.sync_after_change)
+        self.out("sync_every = %d" % prefs.sync_every)
 
     def attachments(self, message_id, save=None, out_dir=None):
         from espedy.core.mime import is_risky, safe_name, save_to
@@ -690,8 +716,11 @@ def build_parser():
     asub.add_parser("list")
     ra = asub.add_parser("reauth", help="sign in again (OAuth2 accounts)")
     ra.add_argument("name")
-    s = sub.add_parser("sync", help="download mail")
+    s = sub.add_parser("sync", help="send what is due, push changes, download mail")
     s.add_argument("accounts", nargs="*")
+    s.add_argument("--quick", action="store_true",
+                   help="only send, push the queued changes and refresh the "
+                        "folders they touch plus INBOX")
     o = sub.add_parser("older", help="download older messages of a folder "
                        "(a first sync takes only the newest %d)" % WINDOW)
     o.add_argument("folder", help="folder id or path, e.g. INBOX")
@@ -782,6 +811,13 @@ def build_parser():
                     help="how long a held message waits (default 60)")
     st.add_argument("--log-level", dest="pref_log_level", type=str.upper,
                     choices=LOG_LEVELS, help="level of the profile log (default INFO)")
+    st.add_argument("--sync-after-change", choices=SYNC_AFTER_CHANGE,
+                    help="what the window syncs after a change to a message: "
+                         "the changed folders and the inbox, all folders, or "
+                         "nothing until the next sync (default changed)")
+    st.add_argument("--sync-every", type=int, metavar="MINUTES",
+                    help="minutes between full syncs in the window, 0 for "
+                         "never (default 10)")
     at = sub.add_parser("attachments", help="list or save a message's attachments")
     at.add_argument("id", type=int)
     at.add_argument("--save", type=int, metavar="N", help="save attachment number N")
@@ -856,7 +892,7 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
             else:
                 app.account_list()
         elif args.cmd == "sync":
-            run_async(app.sync(args.accounts))
+            run_async(app.sync(args.accounts, quick=args.quick))
         elif args.cmd == "older":
             if args.count < 1:
                 raise CliError("--count must be at least 1")
@@ -909,7 +945,8 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
         elif args.cmd == "outbox":
             app.outbox(args.action, args.id)
         elif args.cmd == "settings":
-            app.settings(args.delay_send, args.send_delay, args.pref_log_level)
+            app.settings(args.delay_send, args.send_delay, args.pref_log_level,
+                         args.sync_after_change, args.sync_every)
     except (CliError, OAuthError, ActionError, ComposeError, SmtpError, ConfigError, SecretError, ArchiveError, ImapError,
             ConnectionError, ssl.SSLError, OSError) as exc:
         log.error("%s: %s", type(exc).__name__, exc)

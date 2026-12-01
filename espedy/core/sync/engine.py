@@ -134,12 +134,34 @@ class SyncReport(dict):
     push = None
 
 
+def touched_folders(archive, account_id) -> set:
+    """Server names of the folders the queued work will change: the folder
+    and the destination of every pending op, and Sent when a sent message
+    waits for its copy there."""
+    names = set()
+    for _op, _acc, _kind, p in archive.pending_ops(account_id):
+        names.update(n for n in (p.get("folder"), p.get("dest")) if n)
+    if archive.outbox_items(account_id, state="sent"):
+        sent = archive.special_folder(account_id, "sent")
+        info = archive.folder_info(sent) if sent else None
+        if info and info["remote_name"]:
+            names.add(info["remote_name"])
+    return names
+
+
 async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
-                       push=True, window=WINDOW):
-    """Push queued changes, then pull every selectable folder."""
+                       push=True, window=WINDOW, changed_only=False):
+    """Push queued changes, then pull every selectable folder.
+
+    *changed_only*: pull only the folders the queued work touches
+    (`touched_folders`) and the inbox, for a quick sync after a user action.
+    """
     results = SyncReport()
     started = time.monotonic()
-    log.info("account %d: sync started", account_id)
+    log.info("account %d: %ssync started", account_id,
+             "quick " if changed_only else "")
+    # read before the push empties the queue
+    touched = touched_folders(archive, account_id) if changed_only else None
     if push:
         results.push = await push_ops(archive, account_id, client)
         from espedy.core.smtp import append_sent_copies
@@ -153,6 +175,9 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
                for a in info.attributes):
             continue
         if only is not None and info.name not in only:
+            continue
+        if touched is not None and info.raw_name not in touched \
+                and info.name.upper() != "INBOX":
             continue
         fid = _ensure_folder(archive, account_id, info)
         try:

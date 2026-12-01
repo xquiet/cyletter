@@ -291,6 +291,29 @@ def test_no_uidplus_drops_the_op_before_sending(tmp_path, monkeypatch, hide, kin
     asyncio.run(asyncio.wait_for(main(), 20))
 
 
+@scenario
+async def test_quick_sync_pulls_only_what_the_changes_touch(srv, arch, acc, connect):
+    from espedy.core.sync.engine import touched_folders
+    c = await seed(srv, arch, acc, connect, boxes=("Keep", "Other"), n=2)
+    fid, mid = mid_of(arch, acc, "INBOX", 0)
+    keep = arch.folder_by_remote(acc, "Keep")
+    actions.move_message(arch, mid, keep)
+    assert touched_folders(arch, acc) == {"INBOX", "Keep"}
+    srv.deliver("Other", mail(7))
+    report = await sync_account(arch, acc, c, changed_only=True)
+    assert report.push.done == 1
+    assert set(report) == {"INBOX", "Keep"}             # not Other, not Trash
+    assert report["Keep"].added == 1                    # the moved mail is back
+    assert arch.local_messages(arch.folder_by_remote(acc, "Other")) == {}
+    # nothing queued: just the inbox
+    srv.deliver("INBOX", mail(8))
+    report = await sync_account(arch, acc, c, changed_only=True)
+    assert set(report) == {"INBOX"} and report["INBOX"].added == 1
+    full = await sync_account(arch, acc, c)
+    assert full["Other"].added == 1
+    await c.close()
+
+
 def test_local_only_account_never_queues(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
     with Archive.create(tmp_path / "l.espedy", "pw") as a:

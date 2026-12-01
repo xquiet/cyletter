@@ -692,6 +692,55 @@ def main():
     check("problem counted in the status line", "1 problem(s)" in win.status.text(),
           win.status.text())
 
+    # sync preferences: what a change to a message syncs, and the periodic
+    # full sync
+    kinds = []
+    win.auto_sync = True
+    win._sync_fn = lambda: kinds.append("full")
+    win._quick_fn = lambda: kinds.append("quick")
+
+    def set_prefs(**kw):
+        save_preferences(app.paths.config_file, Preferences(**kw))
+        win._sync_prefs = None          # what saving in the dialog does
+
+    def settle():
+        win.handle(tick)
+        if win.runner._thread is not None:
+            win.runner._thread.join(5)
+        win.handle(tick)
+    set_prefs()
+    win.last_full_sync = time.monotonic()
+    win.after_change("flagged")
+    settle()
+    check("a change starts a quick sync by default", kinds == ["quick"], kinds)
+    set_prefs(sync_after_change="all")
+    win.after_change("flagged")
+    settle()
+    check("'all' makes it a full sync", kinds == ["quick", "full"], kinds)
+    set_prefs(sync_after_change="manual", sync_every=0)
+    win.after_change("flagged")
+    check("'manual' asks for no sync", not win.sync_requested)
+    win.last_full_sync = time.monotonic() - 3600
+    settle()
+    check("no periodic sync when it is off", kinds == ["quick", "full"], kinds)
+    set_prefs(sync_every=5)
+    win.last_full_sync = time.monotonic() - 299
+    settle()
+    check("periodic sync waits for its time", kinds == ["quick", "full"], kinds)
+    win.last_full_sync = time.monotonic() - 301
+    settle()
+    settle()
+    check("periodic full sync runs once when due",
+          kinds == ["quick", "full", "full"], kinds)
+    win.request_sync()
+    win.request_sync(full=True)
+    win.request_sync()
+    settle()
+    check("a full sync asked for is not downgraded", kinds[-1] == "full"
+          and len(kinds) == 4, kinds)
+    win.auto_sync, win._quick_fn = False, None
+    set_prefs(delay_send=True)
+
     # context menu on a list row: Move to, Copy to, Delete
     if win.has_context_menu:
         context_menu_checks(win, arch, inbox)
