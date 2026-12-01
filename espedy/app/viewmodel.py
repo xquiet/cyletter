@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
 
-from espedy.core.mime import (Draft, RenderedMessage, build_draft, build_message, make_edit,
+from espedy.core.mime import (Draft, RenderedMessage, build_draft, build_message, is_risky,
+                              make_edit,
                               make_forward, make_reply, render_message)
 from espedy.core.smtp import describe_wait
 from espedy.core.store import local
@@ -54,10 +55,32 @@ class OutboxRow:
     subject: str
 
 
+def new_passphrase_problem(first, second):
+    """Why these two entries cannot be the passphrase of a new archive, in
+    words for the user, or None when they can."""
+    if not first:
+        return "Enter a passphrase."
+    if first != second:
+        return "The two passphrases differ."
+    return None
+
+
+def _sender_shown(sender) -> str:
+    """The From column: the display name, or the address without one. A name
+    that itself looks like an address ("security@bank.example" <x@evil.example>)
+    is shown with the real address beside it."""
+    name, addr = parseaddr(sender or "")
+    if name and "@" in name and addr:
+        return "%s <%s>" % (name, addr)
+    return name or addr or (sender or "")
+
+
 def _fmt_date(ts):
     if not ts:
         return "-"
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M")
+    # local time, like every clock the user sees; the reader shows the
+    # Date header as the sender wrote it
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
 
 
 class MailViewModel:
@@ -154,7 +177,7 @@ class MailViewModel:
         base = slot * SLOT
         return [MessageRow(base + mid, "\\Seen" not in (flags or "").split(),
                            bool(att), _fmt_date(date),
-                           parseaddr(sender)[0] or parseaddr(sender)[1] or sender,
+                           _sender_shown(sender),
                            subject,
                            "\\Flagged" in (flags or "").split())
                 for mid, _uid, date, subject, sender, flags, att in rows], truncated
@@ -201,6 +224,13 @@ class MailViewModel:
     def delete(self, message_id) -> str:
         self._writable(message_id)
         return actions.delete_message(self.archive, message_id)
+
+    def delete_is_final(self, message_id) -> bool:
+        """Deleting this message cannot be undone: it is not moved to a
+        Trash folder (it is in the Trash already, the account has none, or
+        the message is a local one)."""
+        self._writable(message_id)
+        return actions.delete_outcome(self.archive, message_id) != "trashed"
 
     def move_removes_from_server(self, message_id, folder_id) -> bool:
         """This move takes the message off its server: ask before doing it."""
@@ -330,7 +360,10 @@ class MailViewModel:
 
     @staticmethod
     def attachment_labels(rendered) -> list[str]:
-        return [safe_label("%s (%s, %s)" % (a.name, a.mime, _human(a.size)), 120)
+        # the warning comes first: a long name must not push it out of sight
+        return [safe_label("%s%s (%s, %s)" % (
+                    "[can run code] " if is_risky(a.name) else "",
+                    a.name, a.mime, _human(a.size)), 120)
                 for a in rendered.attachments]
 
     # -- composing -----------------------------------------------------------

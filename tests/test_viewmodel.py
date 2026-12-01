@@ -230,3 +230,50 @@ def test_save_draft_through_the_view_model(vm):
     with pytest.raises(ComposeError):
         vm.save_draft(Draft(from_addr="me@x.org", to=["nope"]), "home")
     assert vm.delete(mid) == "deleted-local"
+
+
+def test_list_shows_the_address_beside_a_name_that_looks_like_one():
+    from espedy.app.viewmodel import _sender_shown
+    assert _sender_shown("Ada <ada@x.org>") == "Ada"
+    assert _sender_shown("ada@x.org") == "ada@x.org"
+    assert _sender_shown('"security@bank.example" <x@evil.example>') == \
+        "security@bank.example <x@evil.example>"
+    assert _sender_shown("") == ""
+
+
+def test_risky_attachment_is_marked_before_its_name(vm):
+    from espedy.core.mime import render_message
+    r = render_message(
+        b"From: a@x.org\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
+        b"Content-Type: text/plain\r\n\r\nhi\r\n--b\r\n"
+        b"Content-Type: application/octet-stream\r\n"
+        b"Content-Disposition: attachment; filename=\"invoice.pdf.exe\"\r\n\r\nMZ\r\n--b\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"Content-Disposition: attachment; filename=\"notes.txt\"\r\n\r\nx\r\n--b--\r\n")
+    risky, plain = vm.attachment_labels(r)
+    assert risky.startswith("[can run code] invoice.pdf.exe")
+    assert plain.startswith("notes.txt")
+
+
+def test_delete_is_final_only_without_a_way_back(tmp_path):
+    with Archive.create(tmp_path / "d.espedy", "pw") as a:
+        acc = a.add_account("srv", "imap")
+        inbox = a.add_folder(acc, "INBOX", remote_name="INBOX")
+        loc = a.add_folder(a.add_account("Mine", "local"), "Kept")
+        m1 = a.add_message(inbox, mail(1), uid=1)
+        m2 = a.add_message(loc, mail(2))
+        vm = MailViewModel(a)
+        assert vm.delete_is_final(m1)               # no Trash in the account
+        trash = a.add_folder(acc, "Trash", special_use="trash", remote_name="Trash")
+        assert not vm.delete_is_final(m1)           # it only moves there
+        m3 = a.add_message(trash, mail(3), uid=1)
+        assert vm.delete_is_final(m3)               # already in the Trash
+        assert vm.delete_is_final(m2)               # a local message
+
+
+def test_new_passphrase_must_be_given_twice_alike():
+    from espedy.app.viewmodel import new_passphrase_problem
+    assert "Enter" in new_passphrase_problem("", "")
+    assert "differ" in new_passphrase_problem("correct horse", "correct horsf")
+    assert new_passphrase_problem("correct horse", "correct horse") is None

@@ -145,19 +145,30 @@ def copy_message(archive, message_id, dest_folder_id) -> str:
     return "queued"
 
 
+def delete_outcome(archive, message_id) -> str:
+    """What `delete_message` would do, without doing it: "trashed" (it can
+    be taken back from the Trash), "deleted" or "deleted-local" (gone)."""
+    folder_id, uid, _flags, info = _locate(archive, message_id)
+    if info["kind"] != "imap" or uid is None:
+        return "deleted-local"
+    trash = archive.special_folder(info["account_id"], "trash")
+    return "trashed" if trash is not None and trash != folder_id else "deleted"
+
+
 def delete_message(archive, message_id) -> str:
     """Trash a server message (permanent delete if already in Trash).
 
     Returns "trashed", "deleted" or "deleted-local".
     """
     folder_id, uid, _flags, info = _locate(archive, message_id)
-    if info["kind"] != "imap" or uid is None:
+    outcome = delete_outcome(archive, message_id)
+    if outcome == "deleted-local":
         archive.delete_message(message_id)
-        return "deleted-local"
-    trash = archive.special_folder(info["account_id"], "trash")
-    if trash is not None and trash != folder_id:
-        move_message(archive, message_id, trash)
-        return "trashed"
+        return outcome
+    if outcome == "trashed":
+        move_message(archive, message_id,
+                     archive.special_folder(info["account_id"], "trash"))
+        return outcome
     with archive.transaction():
         archive.queue_op(info["account_id"], "delete", {
             "folder": info["remote_name"], "uidvalidity": info["uidvalidity"],

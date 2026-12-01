@@ -688,7 +688,8 @@ def test_cli_move_rename_delete_inspect(run, tmp_path):
     assert run("local", "delete", "Kept", "--yes") == 1
     assert run("local", "delete", "srv", "--yes") == 1          # never an account
     del run.lines[:]
-    assert run("local", "list") == 0 and run.lines == []
+    assert run("local", "list") == 0 and len(run.lines) == 1 \
+        and "no local archives" in run.lines[0]
 
 
 def test_cli_account_cannot_take_a_local_archive_name(run):

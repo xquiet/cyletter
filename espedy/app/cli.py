@@ -7,6 +7,7 @@ import getpass
 import logging
 import os
 import platform
+import socket
 import ssl
 import sys
 import time
@@ -39,10 +40,32 @@ class CliError(Exception):
     pass
 
 
+def explain_connection_error(exc, host):
+    """Words for the user when *host* could not be reached, or None when
+    *exc* is not a connection problem. The raw text ("[Errno -5] No address
+    associated with hostname") says neither which server nor what to do."""
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return ("the server %s did not prove its identity (%s). espedy did not "
+                "connect and sent no password. If it is your own server, start "
+                "espedy with ESPEDY_CAFILE=/path/to/its-ca.pem"
+                % (host, exc.verify_message or "certificate check failed"))
+    if isinstance(exc, socket.gaierror):
+        return ("cannot find the server %s: there is no network, or the "
+                "server name is wrong" % host)
+    if isinstance(exc, ConnectionRefusedError):
+        return ("the server %s refused the connection: it is down, or the "
+                "port is wrong" % host)
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return "the server %s did not answer in time" % host
+    if isinstance(exc, (ConnectionError, ssl.SSLError)):
+        return "the connection to %s broke: %s" % (host, exc)
+    return None
+
+
 class App:
     def __init__(self, paths, secrets, prompt=getpass.getpass, out=print,
                  opener=None):
-        self.paths, self.prompt = paths, prompt
+        self.paths, self._prompt = paths, prompt
         # every secret read or stored is kept out of the log
         self.secrets = secrets if isinstance(secrets, RedactingStore) \
             else RedactingStore(secrets)
@@ -50,6 +73,17 @@ class App:
         # Everything printed may come from a hostile mail or server: no terminal
         # escape sequences or control characters get through.
         self.out = lambda text="": out(strip_controls(text))
+
+    def prompt(self, text):
+        """Ask for a secret. Without a terminal there is nobody to ask: say
+        so, instead of ending as an internal error."""
+        try:
+            return self._prompt(text)
+        except EOFError:
+            raise CliError("%s cannot be asked for here (no terminal); set "
+                           "ESPEDY_PASSPHRASE or ESPEDY_IMAP_PASSWORD, or use "
+                           "the option that takes it"
+                           % text.strip().rstrip(":")) from None
 
     def passphrase(self, confirm=False):
         pw = os.environ.get("ESPEDY_PASSPHRASE")
@@ -78,12 +112,20 @@ class App:
         if self.paths.archive.exists():
             raise CliError("archive already exists: %s" % self.paths.archive)
         pw = self.passphrase(confirm=True)
-        self.paths.archive.parent.mkdir(parents=True, exist_ok=True)
-        Archive.create(self.paths.archive, pw, name="profile").close()
-        os.chmod(self.paths.archive, 0o600)
+        self.create_archive(pw)
         if remember:
             self.secrets.set("archive", pw)
         self.out("created %s" % self.paths.archive)
+
+    def create_archive(self, passphrase):
+        """Make the profile archive (`espedy init`, or the window's first run)."""
+        if not passphrase:
+            raise CliError("empty passphrase refused")
+        register_secret(passphrase)
+        self.paths.archive.parent.mkdir(parents=True, exist_ok=True)
+        Archive.create(self.paths.archive, passphrase, name="profile").close()
+        os.chmod(self.paths.archive, 0o600)
+        log.info("profile archive created")
 
     def account_add(self, cfg: AccountConfig, password=None, client_secret=None,
                     tokens=None):
@@ -214,6 +256,13 @@ class App:
                 try:
                     await self._sync_one(arch, acc, quick)
                 except Exception as exc:
+                    plain = explain_connection_error(exc, acc.host)
+                    if plain is not None:   # same failure, in the user's words
+                        log.warning("account %r: %s: %s", acc.name,
+                                    type(exc).__name__, mask_addresses(exc))
+                        failed = CliError("account %s: %s" % (acc.name, plain))
+                        failed.__cause__ = exc
+                        exc = failed
                     if first_error is None:
                         first_error = exc
                     if len(accounts) > 1:
@@ -364,7 +413,14 @@ class App:
             for fid, path, _, _ in arch.folder_paths(aid):
                 if ref in (str(fid), path, "%s/%s" % (name, path)):
                     return fid
-        raise CliError("no such folder: %s" % ref)
+        # "inbox" for INBOX: taken when exactly one folder matches that way
+        want = str(ref).casefold()
+        loose = [fid for aid, name, _ in arch.accounts()
+                 for fid, path, _, _ in arch.folder_paths(aid)
+                 if want in (path.casefold(), ("%s/%s" % (name, path)).casefold())]
+        if len(loose) == 1:
+            return loose[0]
+        raise CliError("no such folder: %s (espedy folders lists them)" % ref)
 
     def list_messages(self, ref):
         with self.open_archive() as arch:
@@ -426,6 +482,8 @@ class App:
 
     def local_list(self):
         with self.open_archive() as arch:
+            if not local.local_archives(arch):
+                self.out("no local archives (espedy local create NAME makes one)")
             for aid, name in local.local_archives(arch):
                 paths = arch.folder_paths(aid)
                 self.out("%s  %d folder(s), %d message(s)" % (
@@ -477,6 +535,8 @@ class App:
 
     def local_inspect(self, source, folder=None, passphrase=None):
         """List what an archive file holds, read-only; *folder* lists its mail."""
+        if not os.path.isfile(source):          # before asking for anything
+            raise CliError("no such archive file: %s" % source)
         if passphrase is None:
             passphrase = self.prompt("Passphrase of the archive file: ")
         register_secret(passphrase)
@@ -597,6 +657,9 @@ class App:
         with self.open_archive() as arch:
             if action in ("retry", "delete", "send-now"):
                 states = {i["id"]: i["state"] for i in arch.outbox_items()}
+                if outbox_id is None:
+                    raise CliError("%s needs the number of an outbox entry "
+                                   "(espedy outbox lists them)" % action)
                 if outbox_id not in states:
                     raise CliError("no such outbox entry: %s" % outbox_id)
                 if action == "delete":
@@ -615,6 +678,8 @@ class App:
                     arch.outbox_update(outbox_id, state="queued", error="",
                                        send_after=time.time())
             now = time.time()
+            if not arch.outbox_items():
+                self.out("the outbox is empty")
             for i in arch.outbox_items():
                 held = i["state"] == "queued" and i["send_after"] > now
                 self.out("#%d  %-6s  %s  to %s%s%s" % (
@@ -669,7 +734,10 @@ class App:
 
     def search(self, text):
         with self.open_archive() as arch:
-            for mid in arch.search(text):
+            found = arch.search(text)
+            if not found:
+                self.out("no messages match")
+            for mid in found:
                 row = arch.message_row(mid)
                 self.out("%6d  %-25.25s  %s" % (mid, row[5], row[4]))
 
@@ -677,6 +745,8 @@ class App:
 def build_parser():
     p = argparse.ArgumentParser(prog="espedy",
                                 description="espedy mail client (headless CLI)")
+    p.add_argument("--version", action="version",
+                   version="espedy %s" % espedy.__version__)
     p.add_argument("-v", "--verbose", action="store_true",
                    help="also show the log on stderr")
     p.add_argument("--log-level", type=str.upper, choices=LOG_LEVELS,
@@ -713,7 +783,7 @@ def build_parser():
     add.add_argument("--oauth-scope", default="", help="custom provider only")
     add.add_argument("--oauth-mechanism", choices=("XOAUTH2", "OAUTHBEARER"),
                      default="")
-    asub.add_parser("list")
+    asub.add_parser("list", help="list the accounts")
     ra = asub.add_parser("reauth", help="sign in again (OAuth2 accounts)")
     ra.add_argument("name")
     s = sub.add_parser("sync", help="send what is due, push changes, download mail")
@@ -733,8 +803,13 @@ def build_parser():
     l.add_argument("folder", help="folder id or path, e.g. INBOX")
     sh = sub.add_parser("show", help="show a message")
     sh.add_argument("id", type=int)
-    for verb in ("read", "unread", "flag", "unflag", "delete"):
-        v = sub.add_parser(verb, help="%s a message (queued for the server)" % verb)
+    for verb, what in (
+            ("read", "mark a message as read"),
+            ("unread", "mark a message as unread"),
+            ("flag", "flag a message"), ("unflag", "remove the flag of a message"),
+            ("delete", "delete a message: to the Trash, or for good when it "
+                       "is there already or the account has none")):
+        v = sub.add_parser(verb, help="%s (queued for the server)" % what)
         v.add_argument("id", type=int)
     mv = sub.add_parser("move", help="move a message to another folder; into "
                         "a local archive it is removed from the server")
@@ -747,7 +822,7 @@ def build_parser():
     lo = sub.add_parser("local", help="local archives: folders kept only on "
                         "this computer")
     losub = lo.add_subparsers(dest="sub", required=True)
-    losub.add_parser("list")
+    losub.add_parser("list", help="list the local archives")
     lc = losub.add_parser("create", help="add an empty local archive")
     lc.add_argument("name", help="letters, digits, spaces and - _ .")
     lm = losub.add_parser("mkdir", help="add a folder, with missing parents")

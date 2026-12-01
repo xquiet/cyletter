@@ -1,14 +1,17 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <h1>espedy manual</h1>
 <p>Version @VERSION@. espedy is a mail client for IMAP and SMTP accounts. It keeps a
-copy of your mail in an encrypted archive on this computer, so you can read and
-search it without a connection.</p>
+copy of your mail in an encrypted archive on this computer, so you can read it
+without a connection. Searching is on the command line for now:
+<code>espedy search WORDS</code>.</p>
 
 <h2>Getting started</h2>
-<p>The first time, run <code>espedy init</code> to create the archive. You choose a
-passphrase: it encrypts everything espedy stores. With <code>--remember</code> the
-passphrase is kept in the system keyring, so you are not asked for it again.</p>
-<p>Open the window with <code>espedy gui</code>. If there is no account yet, the
+<p>Open the window with <code>espedy gui</code>. The first time it asks you to
+choose a passphrase and creates the archive: the passphrase encrypts everything
+espedy stores. There is no way to recover a forgotten passphrase. From a
+terminal, <code>espedy init</code> does the same; with <code>--remember</code>
+the passphrase is kept in the system keyring, so you are not asked for it again.</p>
+<p>If there is no account yet, the
 <b>Add a mail account</b> form opens by itself; later it is under
 <b>File &gt; Add account...</b>.</p>
 <ul>
@@ -25,6 +28,9 @@ configuration file.</p>
 <p>Folders are on the left, the messages of the selected folder in the middle
 and the selected message below them.</p>
 <ul>
+<li>The <b>Status</b> column of the list shows <b>N</b> for a message you have
+not read, <b>@</b> for one with attachments and <b>!</b> for a flagged one. Dates
+are in your local time.</li>
 <li>The first time a folder is synchronised, only its newest 25 messages are
 downloaded. <b>Load 25 older messages</b> under the list fetches the next ones.</li>
 <li><b>Plain text</b> shows the text version of a message instead of its HTML.</li>
@@ -34,10 +40,14 @@ message you are reading.</li>
 <li>Clicking a link never opens it straight away: espedy shows where it really
 leads, warns about tricks such as look-alike addresses, and asks first.</li>
 <li>Attachments are listed under the message. <b>Save...</b> stores one;
-<b>Open</b> opens a private temporary copy. Files that can run programs ask
-for confirmation first.</li>
+<b>Open</b> opens a private temporary copy. Files that can run programs are
+marked <b>[can run code]</b> in the list and ask for confirmation first.</li>
 <li>The <b>Message</b> menu marks messages read or unread, flags them and deletes
 them. Changes apply at once and reach the server at the next synchronisation.</li>
+<li><b>Delete</b> moves a message to the Trash folder of its account, where you
+can still get it back. When it is in the Trash already, when the account has no
+Trash folder, or when the message is in a local archive, it is deleted for good
+and espedy asks first. After a delete or a move the next message opens.</li>
 <li>Right-click a message in the list (F2 in a terminal) to move it or copy it
 to another folder of the same account, to edit it again, or to delete it. A copy between server
 folders shows up in the destination after the next synchronisation.</li>
@@ -108,6 +118,9 @@ one, or nothing until the next synchronisation) and how often all folders are
 checked (0 minutes turns that off, also at start).</p>
 <p>When something goes wrong, the status line says so. <b>File &gt; Sync report</b>
 shows what the last run did.</p>
+<p>When the server cannot be reached, the status line says which server and
+why. Nothing is lost: your changes and the mail you sent stay queued and go out
+at the next synchronisation.</p>
 
 <h2>Preferences and the log</h2>
 <p><b>File &gt; Preferences...</b> sets how outgoing mail is held, when espedy
@@ -121,13 +134,19 @@ subjects, addresses or message text, so you can attach it to a bug report.</p>
 <li><code>espedy sync</code>: synchronise all accounts; <code>--quick</code> only
 sends, pushes your changes and refreshes the folders they touch and the inbox.</li>
 <li><code>espedy folders</code>, <code>espedy list INBOX</code>,
-<code>espedy show ID</code>, <code>espedy search WORDS</code>: browse the archive.</li>
+<code>espedy show ID</code>, <code>espedy attachments ID</code>,
+<code>espedy search WORDS</code>: browse the archive.</li>
+<li><code>espedy read ID</code>, <code>unread</code>, <code>flag</code>,
+<code>unflag</code>, <code>delete</code>, <code>espedy move ID FOLDER</code>:
+change a message.</li>
+<li><code>espedy account add NAME</code>, <code>espedy account list</code>,
+<code>espedy account reauth NAME</code>: accounts.</li>
 <li><code>espedy compose --to ADDRESS -m TEXT</code>, <code>espedy reply ID</code>,
 <code>espedy forward ID --to ADDRESS</code>: write mail.</li>
 <li><code>espedy outbox</code>: see waiting mail; <code>send-now</code>,
 <code>retry</code> and <code>delete</code> act on one.</li>
 <li><code>espedy older FOLDER</code>: download older messages.</li>
-<li><code>espedy local create NAME</code>, <code>espedy local mkdir NAME PATH</code>,
+<li><code>espedy local list</code>, <code>espedy local create NAME</code>, <code>espedy local mkdir NAME PATH</code>,
 <code>espedy copy ID FOLDER</code>, <code>espedy local export NAME FILE</code>,
 <code>espedy local import FILE</code>, <code>espedy local inspect FILE</code>,
 <code>espedy local rename</code>, <code>espedy local delete</code>: local

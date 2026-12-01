@@ -113,8 +113,33 @@ def context_menu_checks(win, arch, inbox):
     asked = []
     win._popup = lambda msg, *a, **k: asked.append(msg) or True
     win.handle(pick(delete))
-    check("delete from the menu asks and deletes", asked == ["Delete this message?"]
-          and arch.message_location(victim) is None)
+    # no Trash in this account: the delete is final, so it asks
+    check("final delete from the menu asks and deletes",
+          len(asked) == 1 and "for good" in asked[0]
+          and arch.message_location(victim) is None, asked)
+    # with a Trash the message can come back: no question, and the reader
+    # goes on with the next row instead of emptying
+    arch.add_folder(acc, "Trash", special_use="trash", remote_name="Trash")
+    for uid in (91, 92, 93):
+        arch.add_message(inbox, MAIL, uid=uid)
+    win.show_folder(inbox)
+    first, second = (r.data() for r in win.table._rows[:2])
+    last, before_last = (r.data() for r in win.table._rows[:-3:-1])
+    win.show_message(first)
+    asked.clear()
+    win.act_on_message("delete")
+    check("trash delete does not ask", asked == []
+          and "moved to Trash" in win.status.text(), (asked, win.status.text()))
+    check("reader goes on with the next row", win.current_message == second
+          and win.table.selectedItem().data() == second, win.current_message)
+    win.show_message(last)
+    win.act_on_message("delete")
+    check("at the end it goes back one row", win.current_message == before_last,
+          win.current_message)
+    other = win.table._rows[0].data()
+    win.act_on_message("delete", mid=other)
+    check("deleting another row leaves the reader alone",
+          win.current_message == before_last)
     check("menu bar still works after a pick", win.handle(pick(win.mi_quit)) is False)
 
 
@@ -633,7 +658,7 @@ def main():
     win.show_folder(inbox)
     check("older button enabled", win.btn_older.isEnabled()
           and "older ones still on the server" in win.status.text())
-    check("older button served", "der messages" in get(base + "/")[2])
+    check("older button served", "er messages" in get(base + "/")[2])
     asked = []
     win._older_fn = lambda fid: asked.append(fid) or "2 older message(s) downloaded"
     win.handle(type("E", (), {

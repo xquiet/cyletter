@@ -140,7 +140,7 @@ class MainWindow:
         right = f.createPaned(split, yui.YUIDimension.YD_VERT)
         top = f.createVBox(right)
         header = yui.YTableHeader()
-        header.addColumn("")
+        header.addColumn("Status")       # N unread, @ attachment, ! flagged
         header.addColumn("Date")
         header.addColumn("From")
         header.addColumn("Subject")
@@ -156,7 +156,7 @@ class MainWindow:
             self.tree.setNotifyContextMenu(True)
         more = f.createHBox(top)
         self.btn_older = f.createPushButton(
-            more, "Load %d o&lder messages" % WINDOW)
+            more, "Load %d ol&der messages" % WINDOW)   # Alt+L is the Local menu
         self.btn_older.setEnabled(False)
         f.createHStretch(more)
 
@@ -233,6 +233,7 @@ class MainWindow:
             item.setData(r.message_id)
             items.append(item)
         self.table.addItems(items)
+        self._row_ids = [r.message_id for r in rows]
         if keep_message is not None:
             for item in items:
                 if item.data() == keep_message:
@@ -349,6 +350,10 @@ class MainWindow:
         row = f.createHBox(box)
         b_ok = f.createPushButton(row, ok)
         b_cancel = f.createPushButton(row, cancel) if cancel else None
+        if field is not None or b_cancel is None:
+            # Enter finishes typing in a field and closes an information
+            # box. A confirmation keeps no default: Enter must not delete.
+            b_ok.setDefault(True)
         result = None
         while True:
             ev = dlg.waitForEvent()
@@ -368,7 +373,8 @@ class MainWindow:
         if not info.openable:
             scheme = str(url).split(":", 1)[0] if ":" in str(url) else "(none)"
             _log.warning("link blocked, scheme %r", scheme[:20])
-            self.set_status("blocked a link that cannot be opened safely")
+            self.set_status("link not opened: %s" % (
+                info.warnings[-1] if info.warnings else "it cannot be opened safely"))
             return
         text = "Open this link in your browser?\n\n%s\n" % info.shown
         if info.warnings:
@@ -901,10 +907,15 @@ class MainWindow:
         self.btn_older.setEnabled(False)
         self.set_status(self.runner.status)
 
-    def after_change(self, text):
-        """A local action was queued: refresh the list and ask for a sync."""
+    def after_change(self, text, then=None):
+        """A local action was queued: refresh the list and ask for a sync.
+        *then*: the message to open now that the one being read is gone, so
+        a keyboard user does not start from the top of the list again."""
         if self.current_folder is not None:
-            self.show_folder(self.current_folder, keep_message=self.current_message)
+            self.show_folder(self.current_folder,
+                             keep_message=then or self.current_message)
+            if then is not None and then in self._row_ids:
+                self.show_message(then)
         self.set_status("%s; %d change(s) waiting for sync" % (
             text, self.vm.pending_changes()))
         mode = self.sync_prefs()[0]
@@ -932,11 +943,18 @@ class MainWindow:
             elif verb == "flag":
                 self.vm.toggle_flagged(mid)
             elif verb == "delete":
-                if not self._popup("Delete this message?", "&Delete"):
+                # asked only when there is no way back: a message that goes
+                # to the Trash can be taken out of it again
+                if self.vm.delete_is_final(mid) and not self._popup(
+                        "Delete this message for good?\n"
+                        "It cannot be brought back.", "&Delete"):
                     return
+                after = self._row_after(mid)
                 outcome = self.vm.delete(mid)
                 self._forget(mid)
-                return self.after_change("message %s" % outcome)
+                return self.after_change(
+                    "message moved to Trash" if outcome == "trashed"
+                    else "message deleted", then=after)
             elif verb == "move":
                 off_server = self.vm.move_removes_from_server(mid, folder_id)
                 if off_server and not self._popup(
@@ -946,12 +964,13 @@ class MainWindow:
                         "one). The only copy you keep is the local one.",
                         "&Move"):
                     return
+                after = self._row_after(mid)
                 outcome = self.vm.move(mid, folder_id, remove_from_server=off_server)
                 self._forget(mid)
                 self._reselect()
                 return self.after_change(
                     "message moved" if not off_server else
-                    "message moved; server copy %s" % outcome)
+                    "message moved; server copy %s" % outcome, then=after)
             elif verb == "copy":
                 outcome = self.vm.copy(mid, folder_id)
                 if outcome == "copied":         # a local folder grew: new count
@@ -968,6 +987,16 @@ class MainWindow:
         """*mid* left the folder on screen: empty the reader if it showed it."""
         if mid == self.current_message:
             self.clear_reader()
+
+    def _row_after(self, mid):
+        """The message to go on with when *mid*, the one being read, leaves
+        the list: the next row, or the previous one at the end. None when
+        *mid* is not the open message (the reader then stays as it is)."""
+        ids = getattr(self, "_row_ids", [])
+        if mid != self.current_message or mid not in ids or len(ids) < 2:
+            return None
+        i = ids.index(mid)
+        return ids[i + 1] if i + 1 < len(ids) else ids[i - 1]
 
     def open_message_menu(self):
         """Right-click on a list row: Move to, Copy to, Edit, Delete."""
@@ -1122,16 +1151,32 @@ class MainWindow:
                 split(to.value()), split(cc.value()), split(bcc.value()))
             draft.subject, draft.body = subject.value(), body.value()
 
+        def typed():
+            return (to.value(), cc.value(), bcc.value(), subject.value(),
+                    body.value(), len(draft.attachments))
+        opened_with = typed()
+
+        def may_close():
+            """Cancel, Esc and closing the window drop the text: asked first
+            when something was typed or attached since the window opened."""
+            return typed() == opened_with or bool(self._popup(
+                "Discard this message?\nWhat you wrote is lost.",
+                "&Discard", "&Keep editing"))
+
         queued = None
         while True:
             ev = dlg.waitForEvent()
             if ev.eventType() == yui.YEventType.CancelEvent:
-                break
+                if may_close():
+                    break
+                continue
             if ev.eventType() != yui.YEventType.WidgetEvent:
                 continue
             w = ev.widget()
             if w == b_cancel:
-                break
+                if may_close():
+                    break
+                continue
             if w == b_attach:
                 path = self.ui.app().askForExistingFile("", "*", "Attach file")
                 if path:
@@ -1343,6 +1388,10 @@ class MainWindow:
             _log.info("sync finished%s, %d problem(s)",
                       " with an error" if self.runner.error else "", len(problems))
             note = self.runner.status
+            waiting = self.vm.pending_changes()
+            if self.runner.error and waiting:
+                # nothing is lost when the server cannot be reached
+                note += "; %d change(s) are kept and go out at the next sync" % waiting
             if problems:
                 note += "; %d problem(s), see File > Sync report" % len(problems)
             outbox = self.vm.outbox_summary()
@@ -1417,7 +1466,10 @@ class MainWindow:
             if item is self.mi_quit:
                 return False
             if item is self.mi_sync:
-                self.start_sync()
+                if self.runner.running:
+                    self.set_status("a sync is already running")
+                else:
+                    self.start_sync()
             elif item is self.mi_addacc:
                 self.act_add_account()
             elif item is self.mi_newlocal:
@@ -1533,11 +1585,16 @@ class MainWindow:
 def run_gui(app: App):
     """Entry point for ``espedy gui``."""
     from espedy.core.store import Archive, WrongPassphrase
-    if not app.paths.archive.exists():
-        raise CliError("no archive; run 'espedy init' first")
     _, YUI_ui, yui = _import_aui()
     _log_startup()
     passphrase = os.environ.get("ESPEDY_PASSPHRASE") or app.secrets.get("archive")
+    if not app.paths.archive.exists():
+        # First run: started from a launcher there is no terminal to read
+        # "run espedy init first" on, so the window asks and creates it.
+        passphrase = passphrase or MainWindowPrompt().create()
+        if passphrase is None:
+            return
+        app.create_archive(passphrase)
     asked, error = passphrase is None, None
     while True:
         if asked:
@@ -1576,14 +1633,49 @@ def _log_startup():
 class MainWindowPrompt:
     """Passphrase prompt shown before the main window exists."""
 
+    def create(self):
+        """First run: ask twice for the passphrase of the archive to make.
+        Returns it, or None when the user gave up."""
+        from .viewmodel import new_passphrase_problem
+        YUI, YUI_ui, yui = _import_aui()
+        f = YUI_ui().widgetFactory()
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, "Create your mail archive")
+        f.createLabel(box, "espedy keeps your mail in one encrypted file. "
+                           "Choose its passphrase.")
+        f.createLabel(box, "There is no way to recover a forgotten passphrase.")
+        first = f.createInputField(box, "&Passphrase", password_mode=True)
+        second = f.createInputField(box, "&Repeat it", password_mode=True)
+        hint = f.createLabel(box, "")
+        row = f.createHBox(box)
+        ok = f.createPushButton(row, "Cr&eate")
+        cancel = f.createPushButton(row, "&Quit")
+        ok.setDefault(True)
+        value = None
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() == yui.YEventType.WidgetEvent:
+                if ev.widget() == cancel:
+                    break
+                if ev.widget() == ok:
+                    problem = new_passphrase_problem(first.value(), second.value())
+                    if problem is None:
+                        value = first.value()
+                        break
+                    hint.setText(problem)
+        dlg.destroy()
+        return value
+
     def ask(self, error=None):
         YUI, YUI_ui, yui = _import_aui()
         f = YUI_ui().widgetFactory()
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         f.createLabel(box, "Archive passphrase")
-        if error:
-            f.createLabel(box, error)
+        hint = f.createLabel(box, error or "")
         field = f.createInputField(box, "Passphrase", password_mode=True)
         row = f.createHBox(box)
         ok = f.createPushButton(row, "&OK")
@@ -1600,6 +1692,9 @@ class MainWindowPrompt:
             if ev.eventType() == yui.YEventType.WidgetEvent:
                 if ev.widget() == ok:
                     value = field.value() or None
+                    if value is None:       # OK on nothing is not "quit"
+                        hint.setText("Enter the passphrase.")
+                        continue
                     break
                 if ev.widget() == cancel:
                     break

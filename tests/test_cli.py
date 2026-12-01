@@ -249,7 +249,7 @@ def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
         assert len(server.smtp.messages) == 1
         lines.clear()
         assert run("outbox", secrets=secrets) == 0
-        assert lines == []
+        assert lines == ["the outbox is empty"]
 
         # reply to the stored mail
         lines.clear()
@@ -569,3 +569,73 @@ def test_sync_settings_and_quick_sync(tmp_path, env, monkeypatch):
         lines.clear()
         assert run("sync", secrets=secrets) == 0
         assert any(l.split()[:2] == ["Other", "+1"] for l in lines), lines
+
+
+def test_cli_says_what_is_wrong_or_empty(tmp_path, env, capsys):
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    app = cli.App(Paths.default(), secrets, out=lines.append)
+    with app.open_archive() as arch:
+        acc = arch.add_account("srv", "imap")
+        arch.add_folder(acc, "INBOX", remote_name="INBOX")
+        arch.add_folder(acc, "Work", remote_name="Work")
+        arch.add_folder(acc, "work", remote_name="work")
+    lines.clear()
+    assert run("list", "inbox", secrets=secrets) == 0       # one match ignoring case
+    assert run("list", "WORK", secrets=secrets) == 1        # two: not guessed
+    assert "espedy folders" in capsys.readouterr().err
+    assert run("outbox", "send-now", secrets=secrets) == 1
+    assert "needs the number" in capsys.readouterr().err
+    for command, said in ((("outbox",), "the outbox is empty"),
+                          (("search", "wumpus"), "no messages match"),
+                          (("local", "list"), "no local archives")):
+        lines.clear()
+        assert run(*command, secrets=secrets) == 0
+        assert said in lines[0], lines
+    assert run("local", "inspect", str(tmp_path / "missing.espedy"),
+               secrets=secrets) == 1
+    assert "no such archive file" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as stop:
+        run("--version")
+    assert stop.value.code == 0 and "espedy 0." in capsys.readouterr().out
+
+
+def test_no_terminal_for_a_prompt_is_a_clear_error(env, monkeypatch, capsys):
+    run, lines, home = env
+    monkeypatch.delenv("ESPEDY_PASSPHRASE")
+
+    def no_terminal(_text):
+        raise EOFError
+    assert cli.main(["init"], paths=Paths.default(), secrets=MemoryStore(),
+                    prompt=no_terminal, out=lines.append) == 1
+    err = capsys.readouterr().err
+    assert "no terminal" in err and "ESPEDY_PASSPHRASE" in err
+    assert "internal error" not in err
+
+
+def test_connection_errors_are_explained(env, capsys):
+    import socket
+    import ssl
+    explain = cli.explain_connection_error
+    assert "cannot find the server imap.x.org" in explain(
+        socket.gaierror(-5, "No address associated with hostname"), "imap.x.org")
+    assert "refused" in explain(ConnectionRefusedError(111, "refused"), "h")
+    assert "did not answer" in explain(TimeoutError(), "h")
+    cert = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    cert.verify_message = "self-signed certificate"
+    said = explain(cert, "mail.x.org")
+    assert "did not prove its identity (self-signed certificate)" in said
+    assert "sent no password" in said and "ESPEDY_CAFILE" in said
+    assert explain(ValueError("x"), "h") is None
+    # end to end: nobody listens on port 1
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+               "--port", "1", secrets=secrets) == 0
+    capsys.readouterr()
+    assert run("sync", secrets=secrets) == 1
+    err = capsys.readouterr().err
+    assert "account home: the server 127.0.0.1 refused the connection" in err
+    assert "Errno" not in err
