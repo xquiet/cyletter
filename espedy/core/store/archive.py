@@ -71,7 +71,7 @@ class Archive:
         self.has_fts = self._probe_fts()
         # a format 3 file opened read-only still has the bytes in the row
         self._raw_in_row = conn.execute(
-            "PRAGMA user_version").fetchone()[0] < 4
+            "PRAGMA user_version").fetchone()[0] == 3
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -120,9 +120,11 @@ class Archive:
         return arch
 
     @classmethod
-    def open(cls, path, passphrase, readonly=False):
+    def open(cls, path, passphrase, readonly=False, wait=5.0):
         """*readonly*: nothing in the file can change, so one of an older
-        format is refused instead of being upgraded."""
+        format is refused instead of being upgraded.
+        *wait*: seconds a write waits for another connection that holds the
+        write lock (a long import, a sync) before "database is locked"."""
         path = Path(path)
         with open(path, "rb") as fh:
             salt = fh.read(kdf.SALT_BYTES)
@@ -132,9 +134,10 @@ class Archive:
             key = kdf.derive_key(passphrase, salt, params)
             if readonly:
                 conn = sqlcipher.connect(
-                    "file:%s?mode=ro" % quote(str(path.resolve())), uri=True)
+                    "file:%s?mode=ro" % quote(str(path.resolve())), uri=True,
+                    timeout=wait)
             else:
-                conn = sqlcipher.connect(str(path))
+                conn = sqlcipher.connect(str(path), timeout=wait)
             try:
                 conn.execute("PRAGMA key = \"%s\"" % _raw_key_pragma(key))
                 conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
@@ -319,6 +322,33 @@ class Archive:
             for fid in self.folder_subtree(folder_id):
                 self.clear_folder(fid)
             self._conn.execute("DELETE FROM folder WHERE id = ?", (folder_id,))
+
+    def remote_folders(self, account_id):
+        """``[(folder_id, remote_name)]`` of the folders that mirror one on
+        the server."""
+        return self._conn.execute(
+            "SELECT id, remote_name FROM folder WHERE account_id = ? "
+            "AND remote_name IS NOT NULL", (account_id,)).fetchall()
+
+    def detach_folder(self, folder_id):
+        """The folder mirrors nothing on the server any more: it stays as a
+        plain node of the tree (for the folders below it), without a server
+        name, a role or a sync state."""
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE folder SET remote_name = NULL, special_use = NULL, "
+                "uidvalidity = NULL, highestmodseq = NULL, fetch_floor = NULL "
+                "WHERE id = ?", (folder_id,))
+
+    def empty_containers(self, account_id):
+        """Ids of folders that mirror nothing, hold no mail and have no
+        folder below them: what is left of a tree whose leaves went away."""
+        return [r[0] for r in self._conn.execute(
+            "SELECT f.id FROM folder f WHERE f.account_id = ? "
+            "AND f.remote_name IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM folder c WHERE c.parent_id = f.id) "
+            "AND NOT EXISTS (SELECT 1 FROM message m WHERE m.folder_id = f.id)",
+            (account_id,))]
 
     def count_messages(self, folder_ids):
         return sum(self.folder_signature(fid)[0] for fid in folder_ids)
@@ -598,6 +628,35 @@ class Archive:
     def outbox_delete(self, outbox_id):
         with self.transaction():
             self._conn.execute("DELETE FROM outbox WHERE id = ?", (outbox_id,))
+
+    def outbox_claim(self, outbox_id, now) -> bool:
+        """Take a due, queued message for sending: it becomes "sending" and
+        True is returned, in one statement, so that neither a second sender
+        nor a cancel or an edit from another connection can also have it.
+        False: it is gone, held again, or somebody else's."""
+        with self.transaction():
+            cur = self._conn.execute(
+                "UPDATE outbox SET state = 'sending' WHERE id = ? "
+                "AND state = 'queued' AND send_after <= ?", (outbox_id, int(now)))
+            return cur.rowcount == 1
+
+    def outbox_drop_waiting(self, outbox_id) -> bool:
+        """Delete a message that has not left yet ("queued" or "failed");
+        True when it was. One that is being sent or was sent stays."""
+        with self.transaction():
+            cur = self._conn.execute(
+                "DELETE FROM outbox WHERE id = ? AND state IN ('queued', 'failed')",
+                (outbox_id,))
+            return cur.rowcount == 1
+
+    def outbox_hold(self, outbox_id, send_after) -> bool:
+        """Change when a waiting message may go out; False when it is not
+        waiting any more (being sent, sent, or gone)."""
+        with self.transaction():
+            cur = self._conn.execute(
+                "UPDATE outbox SET send_after = ? WHERE id = ? "
+                "AND state IN ('queued', 'failed')", (int(send_after), outbox_id))
+            return cur.rowcount == 1
 
     def outbox_next_due(self, after=0):
         """Earliest send time of a queued message held past *after*, or None."""

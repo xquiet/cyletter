@@ -154,9 +154,9 @@ def test_format_3_is_migrated_with_every_byte_kept(tmp_path):
     path = tmp_path / "old.espedy"
     f, ids = format_3_file(path)
     with Archive.open(path, "pw") as a:
-        assert a._conn.execute("PRAGMA user_version").fetchone()[0] == 4 == \
+        assert a._conn.execute("PRAGMA user_version").fetchone()[0] == \
             schema.SCHEMA_VERSION
-        assert a.meta("format_version") == "4"
+        assert a.meta("format_version") == str(schema.SCHEMA_VERSION)
         columns = [r[1] for r in a._conn.execute("PRAGMA table_info(message)")]
         assert "raw" not in columns and "raw_codec" not in columns
         assert a.raw_message(ids[0]) == BIG
@@ -288,3 +288,34 @@ def test_unread_index_is_added_to_an_older_archive_without_a_new_format(tmp_path
             "instr(' ' || coalesce(flags, '') || ' ', ?) = 0 GROUP BY folder_id",
             (" \\Seen ",)))
         assert "COVERING INDEX message_folder_flags" in plan, plan
+
+
+def test_a_writer_waits_for_another_instead_of_failing(tmp_path):
+    """A sync must sit out a long write of another connection (an import)."""
+    import threading
+    import time
+    from espedy.core.store.archive import sqlcipher
+    path = tmp_path / "a.espedy"
+    with Archive.create(path, "pw") as a:
+        f = a.add_folder(a.add_account("l", "local"), "F")
+    importer = Archive.open(path, "pw")
+    importer._conn.execute("BEGIN IMMEDIATE")           # holds the write lock
+    impatient = Archive.open(path, "pw", wait=0.2)
+    with pytest.raises(sqlcipher.OperationalError, match="locked"):
+        impatient.add_message(f, b"Subject: x\r\n\r\nx")
+    impatient.close()
+
+    done = {}
+
+    def sync():                         # its own thread and connection
+        with Archive.open(path, "pw", wait=10) as patient:
+            mid = patient.add_message(f, b"Subject: x\r\n\r\nx")
+            done["raw"] = patient.raw_message(mid)
+    t = threading.Thread(target=sync)
+    t.start()
+    time.sleep(0.6)                     # it is waiting for the lock now
+    assert not done
+    importer._conn.execute("COMMIT")
+    t.join(10)
+    assert done == {"raw": b"Subject: x\r\n\r\nx"}
+    importer.close()

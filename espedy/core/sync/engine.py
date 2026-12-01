@@ -130,8 +130,61 @@ def _ensure_folder(archive, account_id, info):
 
 
 class SyncReport(dict):
-    """``{folder name: FolderResult}`` plus ``.push`` (the PushResult)."""
+    """``{folder name: FolderResult}`` plus ``.push`` (the PushResult) and
+    ``.pruned`` (paths of the local folders removed because the server no
+    longer has them)."""
     push = None
+
+    def __init__(self):
+        super().__init__()
+        self.pruned = []
+
+
+def prune_folders(archive, account_id, listed) -> list:
+    """Remove the local copies of folders the server no longer lists.
+
+    The server wins for mirrored mail: a folder deleted or renamed there
+    goes away here like an expunged message does (a renamed one comes back
+    under its new name). What the server never had is kept: a message
+    without a UID (a draft waiting to be uploaded) stays, in its folder.
+    A folder with folders below it that still exist stays as a plain node.
+
+    *listed*: the server names LIST returned as existing. Nothing is removed
+    when that would be every folder known here: such a listing is more
+    likely another server or a broken reply than a mailbox emptied in one go.
+    Returns the paths removed or emptied.
+    """
+    known = archive.remote_folders(account_id)
+    gone = [(fid, remote) for fid, remote in known if remote not in listed]
+    if not gone:
+        return []
+    if len(gone) == len(known):
+        log.warning("account %d: none of the %d known folder(s) is listed by "
+                    "the server; nothing removed", account_id, len(known))
+        return []
+    paths = {fid: path for fid, path, _su, _n in archive.folder_paths(account_id)}
+    removed = []
+    for fid, _remote in gone:
+        archive.clear_folder(fid, keep_unsynced=True)
+        kept = archive.folder_signature(fid)[0]
+        if kept:
+            # mail the server never had: the folder stays to hold it
+            log.warning("%r: gone on the server; %d message(s) not yet "
+                        "uploaded kept here", paths.get(fid), kept)
+            archive.set_folder_sync_state(fid, None, None)
+        elif len(archive.folder_subtree(fid)) > 1:
+            archive.detach_folder(fid)
+        else:
+            archive.delete_folder(fid)
+        removed.append(paths.get(fid, "?"))
+        log.info("%r: removed here, the server no longer has it", paths.get(fid))
+    while True:                         # parents left with nothing below them
+        empty = archive.empty_containers(account_id)
+        if not empty:
+            break
+        for fid in empty:
+            archive.delete_folder(fid)
+    return removed
 
 
 def touched_folders(archive, account_id) -> set:
@@ -168,6 +221,11 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
         results.push.sent_copies = await append_sent_copies(
             archive, account_id, client)
     folders = await client.list_folders()
+    if only is None and touched is None and folders:
+        # a full run with a real listing: what is not in it is gone
+        results.pruned = prune_folders(archive, account_id, {
+            f.raw_name for f in folders
+            if not any(a.lower() == "\\nonexistent" for a in f.attributes)})
     # INBOX first: it is what the user looks at while the rest syncs
     folders.sort(key=lambda f: f.name.upper() != "INBOX")
     for info in folders:
@@ -196,6 +254,29 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
     log.info("account %d: sync finished, %d folder(s) in %.1f s", account_id,
              len(results), time.monotonic() - started)
     return results
+
+
+def _pending_uids(archive, folder_id):
+    """UIDs of this folder with a change of the user still in the queue:
+    ``(flags changed, moved or deleted)``.
+
+    The push empties the queue before the pull, but the window stays usable
+    during a sync: what the user does meanwhile is applied here at once and
+    queued. The server does not know it yet, so the pull must not "correct"
+    it back (un-read a message just read, download again one just deleted).
+    """
+    info = archive.folder_info(folder_id)
+    flagged, removed = set(), set()
+    if info is None or not info["remote_name"]:
+        return flagged, removed
+    for _op, _acc, kind, p in archive.pending_ops(info["account_id"]):
+        if p.get("folder") != info["remote_name"] or "uid" not in p:
+            continue
+        if kind == "flags":
+            flagged.add(p["uid"])
+        elif kind in ("move", "delete"):
+            removed.add(p["uid"])
+    return flagged, removed
 
 
 async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
@@ -238,6 +319,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
     new_uids: set[int] = set()
     listed = False                  # this path listed the UIDs from the floor up
+    held_back = False               # a server change was not applied, see below
     old_floor = floor               # as stored: clear_folder reset it too
 
     path = ("QRESYNC" if use_qresync else "full listing" if sel.exists and not local
@@ -247,10 +329,13 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         gone = [u for u in sel.vanished if u in local]
         archive.delete_by_uids(folder_id, gone)
         res.removed += len(gone)
+        waiting = _pending_uids(archive, folder_id)[0]
         with archive.transaction():     # one commit, not one per message
             for d in sel.changed:
                 uid = _number(d.get("UID"), "UID")
-                if uid in local:
+                if uid in waiting:
+                    held_back = True
+                elif uid in local:
                     res.flags_changed += _apply_flags(archive, folder_id, uid,
                                                       d, local)
                 else:
@@ -280,9 +365,12 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
                              and not res.reset) else None
         flags_now = await client.uid_fetch("%d:*" % (floor or 1), items,
                                            changed_since=since)
+        waiting = _pending_uids(archive, folder_id)[0]
         with archive.transaction():     # one commit, not one per message
             for uid, d in flags_now.items():
-                if uid in local:
+                if uid in waiting:
+                    held_back = True
+                elif uid in local:
                     res.flags_changed += _apply_flags(archive, folder_id, uid,
                                                       d, local)
         new_uids |= server_uids - set(local)
@@ -314,13 +402,21 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         log.info("%r: fetch floor %s -> %s", name, old_floor, floor)
         archive.set_folder_floor(folder_id, floor)
 
+    # not what the user just moved away or deleted here (still in the queue)
+    removed_here = _pending_uids(archive, folder_id)[1]
+    if new_uids & removed_here:
+        held_back = True
+        new_uids -= removed_here
     res.added += await _download(archive, folder_id, client,
                                  sorted(new_uids, reverse=True), batch,
                                  track_modseq)
 
+    # What was held back for a queued change is not recorded as seen: with
+    # no saved MODSEQ the next sync, after the change is pushed, compares
+    # this folder in full and takes whatever the server then says.
     archive.set_folder_sync_state(
         folder_id, sel.uidvalidity,
-        sel.highestmodseq if track_modseq else None)
+        sel.highestmodseq if track_modseq and not held_back else None)
     log.info("%r: %s, +%d -%d, %d flag change(s), %.1f s", name, path, res.added,
              res.removed, res.flags_changed, time.monotonic() - started)
     return res

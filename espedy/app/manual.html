@@ -96,7 +96,11 @@ you opened from Drafts replaces it. <b>Cancel</b> drops the text.</p>
 still change your mind. <b>File &gt; Preferences...</b> can hold every new
 message. <b>Compose &gt; Outbox...</b> lists the waiting messages: <b>Send now /
 retry</b> releases one or tries a failed one again, <b>Edit...</b> takes it back
-into the compose window, <b>Cancel sending</b> removes it.</p>
+into the compose window, <b>Cancel sending</b> removes it. A message shown as
+<b>sending</b> is with the server at that moment: it can no longer be cancelled
+or edited, and espedy says so instead of pretending. If espedy is stopped in the
+middle of sending, the message comes back as <b>failed</b> with a note that it
+may or may not have gone out; check your Sent folder, then retry or delete it.</p>
 <p>With more than one account that can send, <b>From</b> in the compose window
 chooses the sender. <b>Attach...</b> adds a file, <b>Remove attachment...</b>
 takes one off again.</p>
@@ -138,7 +142,10 @@ archive file</b> or quit.</li>
 the outbox first, then downloads new mail from every folder. espedy does the
 same by itself when it starts, after you add an account, and every 10 minutes.
 The server is always right: a message deleted on the server disappears here
-too.</p>
+too, and so does a folder that was deleted or renamed there (a renamed one comes
+back under its new name). A draft you saved here that the server never received
+is kept. Only one synchronisation of a profile runs at a time, also when
+<code>espedy sync</code> is started from a terminal while the window is open.</p>
 <p>After you change a message (read, flag, move, delete) or send one, and when
 held mail falls due, espedy runs a quick synchronisation: it sends the change
 and refreshes only the folders it touched and the inbox. New mail in other

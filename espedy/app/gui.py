@@ -1719,10 +1719,19 @@ class MainWindow:
                 if w == b_now:
                     self.vm.outbox_send_now(oid)
                 elif w == b_edit:
-                    self.edit_outbox(oid)
+                    try:
+                        self.edit_outbox(oid)
+                    except KeyError:
+                        self._popup("This message is being sent right now, or "
+                                    "was sent already: it cannot be edited any "
+                                    "more.", "&OK", cancel=None)
                 elif w == b_drop and self._popup(
                         "Discard this message? It will not be sent.", "&Discard"):
-                    self.vm.outbox_cancel(oid)
+                    if not self.vm.outbox_cancel(oid):
+                        # said plainly: "it will not be sent" would be a lie
+                        self._popup("Too late: this message is being sent "
+                                    "right now, or was sent already.", "&OK",
+                                    cancel=None)
             except KeyError:
                 pass                    # sent meanwhile by a running sync
             fill()
@@ -1786,6 +1795,11 @@ class MainWindow:
             self.schedule_send()
             self.reload_tree()
             fid = self.current_folder
+            if fid is not None and fid not in self.tree_items:
+                # the folder on screen is gone on the server, and so here
+                fid = self.current_folder = None
+                self.table.deleteAllItems()
+                self.clear_reader()
             if self.search_text is not None:    # a search stays on screen
                 self.show_search(self.search_text,
                                  keep_message=self.current_message)

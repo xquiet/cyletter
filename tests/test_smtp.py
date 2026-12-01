@@ -325,3 +325,121 @@ def test_check_signs_in_and_sends_nothing(tmp_path):
             await SmtpSender("127.0.0.1", 1, security="starttls", timeout=2).check()
         await srv.stop()
     run(main())
+
+
+def outbox_of(tmp_path, n=1):
+    arch = Archive.create(tmp_path / "a.espedy", "pw")
+    acc = arch.add_account("home", "imap")
+    ids = [arch.queue_outgoing(acc, "me@x.org", ["a@x.org"], b"x", "s%d" % i)
+           for i in range(n)]
+    return arch, acc, ids
+
+
+def test_message_on_the_wire_cannot_be_cancelled(tmp_path):
+    """"It will not be sent" must be true: a message is claimed before SMTP
+    sees it, and a cancel from the window then says no."""
+    arch, acc, (oid,) = outbox_of(tmp_path)
+    seen = {}
+
+    class Sender:
+        async def send(self, mail_from, rcpts, raw):
+            with Archive.open(tmp_path / "a.espedy", "pw") as window:
+                seen["state"] = window.outbox_items()[0]["state"]
+                seen["cancelled"] = window.outbox_drop_waiting(oid)
+                seen["held"] = window.outbox_hold(oid, 9e9)
+            return {}
+    res = run(send_outbox(arch, acc, Sender()))
+    assert seen == {"state": "sending", "cancelled": False, "held": False}
+    assert res.sent == 1 and arch.outbox_items(acc) == []
+    arch.close()
+
+
+def test_message_taken_back_before_its_turn_is_not_sent(tmp_path):
+    arch, acc, ids = outbox_of(tmp_path, 3)
+    sent = []
+
+    class Sender:
+        async def send(self, mail_from, rcpts, raw):
+            sent.append(1)
+            if len(sent) == 1:          # the window edits #2, cancels #3
+                with Archive.open(tmp_path / "a.espedy", "pw") as window:
+                    assert window.outbox_hold(ids[1], 9e9)
+                    assert window.outbox_drop_waiting(ids[2])
+            return {}
+    res = run(send_outbox(arch, acc, Sender()))
+    assert res.sent == 1 and len(sent) == 1
+    (left,) = arch.outbox_items(acc)
+    assert left["id"] == ids[1] and left["state"] == "queued"
+    arch.close()
+
+
+def test_temporary_failure_gives_the_message_back(tmp_path):
+    arch, acc, (oid,) = outbox_of(tmp_path)
+
+    class Down:
+        async def send(self, *a):
+            raise SmtpTemporary("try later")
+    res = run(send_outbox(arch, acc, Down()))
+    (item,) = arch.outbox_items(acc)
+    assert res.deferred and (item["state"], item["attempts"]) == ("queued", 1)
+    assert arch.outbox_drop_waiting(oid)            # and it can be cancelled again
+    arch.close()
+
+
+def test_interrupted_send_is_neither_repeated_nor_dropped(tmp_path):
+    """Whether SMTP took a message when the run died is unknown: it is not
+    sent again by itself (never twice) and not thrown away (never lost)."""
+    from espedy.core.smtp.outbox import INTERRUPTED
+    arch, acc, (oid,) = outbox_of(tmp_path)
+
+    class Crash:
+        async def send(self, *a):
+            raise RuntimeError("the process is going down")
+    with pytest.raises(RuntimeError):
+        run(send_outbox(arch, acc, Crash()))
+    (item,) = arch.outbox_items(acc)
+    assert item["state"] == "failed" and item["last_error"] == INTERRUPTED
+
+    # the harder case: the process died without running any handler
+    arch.outbox_update(oid, state="queued", error="")
+    assert arch.outbox_claim(oid, 9e9)
+    sent = []
+
+    class Sender:
+        async def send(self, *a):
+            sent.append(1)
+            return {}
+    res = run(send_outbox(arch, acc, Sender()))
+    (item,) = arch.outbox_items(acc)
+    assert sent == [] and res.sent == 0 and res.failed == [(oid, INTERRUPTED)]
+    assert item["state"] == "failed" and "may or may not" in item["last_error"]
+    arch.close()
+
+
+def test_outbox_table_of_format_4_is_migrated(tmp_path):
+    from espedy.core.store import schema
+    path = tmp_path / "a.espedy"
+    arch, acc, ids = outbox_of(tmp_path, 2)
+    arch.outbox_update(ids[1], state="failed", error="550 no")
+    c = arch._conn
+    c.commit()
+    # what format 4 had: no "sending" among the states
+    c.execute("ALTER TABLE outbox RENAME TO o5")
+    c.execute("CREATE TABLE outbox (" + schema._OUTBOX_COLUMNS.replace(
+        "'sending', ", "") + ")")
+    c.execute("INSERT INTO outbox SELECT * FROM o5")
+    c.execute("DROP TABLE o5")
+    c.execute("UPDATE meta SET value = '4' WHERE key = 'format_version'")
+    c.execute("PRAGMA user_version = 4")
+    c.commit()
+    with pytest.raises(Exception):
+        arch.outbox_claim(ids[0], 9e9)              # the old CHECK refuses it
+    arch.close()
+    with Archive.open(path, "pw") as arch:
+        assert arch._conn.execute("PRAGMA user_version").fetchone()[0] == \
+            schema.SCHEMA_VERSION
+        assert [(i["id"], i["state"], i["last_error"]) for i in arch.outbox_items()] \
+            == [(ids[0], "queued", ""), (ids[1], "failed", "550 no")]
+        assert arch.outbox_raw(ids[0]) == b"x"
+        assert arch.outbox_claim(ids[0], 9e9)
+        assert arch._conn.execute("PRAGMA foreign_key_check").fetchall() == []

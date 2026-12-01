@@ -166,10 +166,18 @@ def test_outbox_hold_release_and_cancel(vm, monkeypatch):
     assert vm.outbox_summary() == "1 to send, 1 FAILED (Compose > Outbox)"
     vm.outbox_send_now(soon)                                    # retry
     assert all(r.state == "queued" for r in vm.outbox_rows())
-    vm.outbox_cancel(held)
+    assert vm.outbox_cancel(held) is True
     assert [r.outbox_id for r in vm.outbox_rows()] == [soon]
+    assert vm.outbox_cancel(held) is False          # gone: nothing to cancel
+    # a message a sync has taken is with the server: not cancelled, not
+    # edited, and shown as what it is
+    assert vm.archive.outbox_claim(soon, 2000.0)
+    (row,) = vm.outbox_rows()
+    assert (row.state, row.when) == ("sending", "now")
+    assert vm.outbox_cancel(soon) is False
     with pytest.raises(KeyError):
-        vm.outbox_cancel(held)
+        vm.outbox_take(soon, "me@x.org")
+    assert [i["state"] for i in vm.archive.outbox_items()] == ["sending"]
 
 
 def test_folder_targets_same_account_without_current(vm):

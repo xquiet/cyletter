@@ -595,8 +595,13 @@ def test_outbox_failure_hides_addresses(paths):
 
     class Archive:
         def outbox_items(self, account_id, state):
+            if state != "queued":
+                return []
             return [{"id": 7, "send_after": 0, "mail_from": "ada@x.org",
                      "rcpts": ["bob@x.org"]}]
+
+        def outbox_claim(self, oid, now):
+            return True
 
         def outbox_raw(self, oid):
             return b"raw"

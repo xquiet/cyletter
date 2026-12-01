@@ -532,3 +532,138 @@ async def test_uidvalidity_reset_forgets_the_stored_floor(srv, arch, acc, connec
     assert res.reset and sorted(arch.local_messages(fid)) == [1, 2]
     assert arch.folder_floor(fid) is None   # not the 8 of the old mailbox
     await c.close()
+
+
+def paths_of(arch, acc):
+    return {path: count for _fid, path, _su, count in arch.folder_paths(acc)}
+
+
+@scenario
+async def test_folder_gone_on_the_server_goes_away_here(srv, arch, acc, connect):
+    for box in ("Old", "Keep", "Work/Projects", "Work/Notes"):
+        srv.deliver(box, mail(1))
+    srv.deliver("INBOX", mail(2))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    assert paths_of(arch, acc) == {"INBOX": 1, "Keep": 1, "Old": 1, "Work": 0,
+                                   "Work/Notes": 1, "Work/Projects": 1}
+    # deleted on the server, and one renamed
+    del srv.boxes["Old"]
+    del srv.boxes["Work/Notes"]
+    srv.deliver("Work/Memos", mail(3))
+    report = await sync_account(arch, acc, c)
+    assert sorted(report.pruned) == ["Old", "Work/Notes"]
+    assert paths_of(arch, acc) == {"INBOX": 1, "Keep": 1, "Work": 0,
+                                   "Work/Memos": 1, "Work/Projects": 1}
+    # nothing else was touched, and a run with nothing gone removes nothing
+    again = await sync_account(arch, acc, c)
+    assert again.pruned == [] and again["Keep"].added == 0
+    # the last folder below a parent: the parent goes with it
+    del srv.boxes["Work/Projects"]
+    del srv.boxes["Work/Memos"]
+    await sync_account(arch, acc, c)
+    assert paths_of(arch, acc) == {"INBOX": 1, "Keep": 1}
+    await c.close()
+
+
+@scenario
+async def test_parent_folder_gone_keeps_its_children(srv, arch, acc, connect):
+    srv.deliver("Work", mail(1))
+    srv.deliver("Work/Projects", mail(2))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    del srv.boxes["Work"]               # the mailbox, not what is below it
+    report = await sync_account(arch, acc, c)
+    assert report.pruned == ["Work"]
+    assert paths_of(arch, acc) == {"INBOX": 0, "Work": 0, "Work/Projects": 1}
+    work = arch.folder_child(acc, None, "Work")
+    assert arch.folder_info(work)["remote_name"] is None    # a plain node now
+    await c.close()
+
+
+@scenario
+async def test_unsent_draft_survives_its_folder_going_away(srv, arch, acc, connect):
+    from espedy.core.sync import actions
+    srv.box("Drafts")
+    srv.attrs["Drafts"] = "\\HasNoChildren \\Drafts"
+    srv.deliver("Drafts", mail(1))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    mid = actions.save_draft(arch, acc, b"Subject: wip\r\n\r\nhalf written")
+    del srv.boxes["Drafts"]
+    report = await sync_account(arch, acc, c)       # the upload is refused
+    assert report.pruned == ["Drafts"]
+    drafts = arch.folder_by_remote(acc, "Drafts")
+    assert drafts is not None                       # kept for what it holds
+    assert [r[0] for r in arch.list_messages(drafts)] == [mid]
+    assert arch.raw_message(mid) == b"Subject: wip\r\n\r\nhalf written"
+    await c.close()
+
+
+@scenario
+async def test_a_listing_without_any_known_folder_removes_nothing(
+        srv, arch, acc, connect):
+    """Another server, or a broken reply: not a mailbox emptied in one go."""
+    srv.deliver("INBOX", mail(1))
+    srv.deliver("Keep", mail(2))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    saved = dict(srv.boxes)
+    srv.boxes.clear()
+    srv.deliver("Somewhere else", mail(3))
+    report = await sync_account(arch, acc, c)
+    assert report.pruned == []
+    assert {"INBOX": 1, "Keep": 1}.items() <= paths_of(arch, acc).items()
+    # a quick sync and a sync of chosen folders never prune either
+    srv.boxes.clear()
+    srv.boxes.update(saved)
+    del srv.boxes["Keep"]
+    assert (await sync_account(arch, acc, c, changed_only=True)).pruned == []
+    assert (await sync_account(arch, acc, c, only={"INBOX"})).pruned == []
+    assert "Keep" in paths_of(arch, acc)
+    # (the folder that foreign listing brought is gone again as well)
+    assert sorted((await sync_account(arch, acc, c)).pruned) == \
+        ["Keep", "Somewhere else"]
+    assert paths_of(arch, acc) == {"INBOX": 1}
+    await c.close()
+
+
+@scenario
+async def test_pull_does_not_undo_what_the_user_did_during_the_sync(
+        srv, arch, acc, connect):
+    """The window stays usable while a sync runs: a change queued after the
+    push must survive the pull of that same sync."""
+    from espedy.core.sync import actions
+    for n in (1, 2, 3):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    by_uid = {r[1]: r[0] for r in arch.list_messages(fid)}
+    box = srv.boxes["INBOX"]
+
+    def server_sets(uid, *flags):       # another client, meanwhile
+        m = [m for m in box.msgs if m.uid == uid][0]
+        box.modseq += 1
+        m.flags, m.modseq = set(flags), box.modseq
+    server_sets(1, "\\Flagged")
+    server_sets(2, "\\Flagged")
+    # after the push of the running sync: read #1, delete #3
+    actions.mark_read(arch, by_uid[1])
+    assert actions.delete_message(arch, by_uid[3]) == "deleted"
+    res = await sync_folder(arch, fid, c, "INBOX")      # the pull alone
+    flags = {r[1]: r[5] for r in arch.list_messages(fid)}
+    assert "\\Seen" in flags[1]                   # not un-read again
+    assert flags[2] == "\\Flagged"                # others follow the server
+    assert 3 not in flags and res.added == 0        # not downloaded again
+    assert len(arch.pending_ops(acc)) == 2
+    # the next sync pushes both and then agrees with the server on everything
+    await sync_account(arch, acc, c)
+    flags = {r[1]: sorted(r[5].split()) for r in arch.list_messages(fid)}
+    assert flags == {1: ["\\Flagged", "\\Seen"], 2: ["\\Flagged"]}
+    assert {m.uid: sorted(m.flags) for m in box.msgs} == \
+        {1: ["\\Flagged", "\\Seen"], 2: ["\\Flagged"]}
+    assert arch.pending_ops(acc) == []
+    again = (await sync_account(arch, acc, c))["INBOX"]
+    assert (again.added, again.removed, again.flags_changed) == (0, 0, 0)
+    await c.close()

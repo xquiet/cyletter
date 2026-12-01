@@ -793,3 +793,47 @@ def test_window_syncs_reuse_the_imap_connection(tmp_path, env, monkeypatch):
             assert sum(" LOGOUT" in l for l in server.srv.log) == before + 1
         finally:
             loop.close()
+
+
+def test_one_sync_of_a_profile_at_a_time(env, capsys):
+    """Two senders of one outbox could deliver a message twice."""
+    import fcntl
+    import os
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+               "--port", "1", secrets=secrets) == 0
+    lock = str(next(home.rglob("*.espedy"))) + ".lock"
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)                  # "another espedy" syncs
+    try:
+        capsys.readouterr()
+        assert run("sync", secrets=secrets) == 1
+        assert "another espedy is syncing" in capsys.readouterr().err
+    finally:
+        os.close(fd)
+    assert run("sync", secrets=secrets) == 1        # free again: now it tries
+    assert "refused the connection" in capsys.readouterr().err
+    assert oct(os.stat(lock).st_mode & 0o777) == "0o600"
+
+
+def test_outbox_delete_refuses_what_is_out_or_going_out(env, capsys):
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    app = cli.App(Paths.default(), secrets, out=lines.append)
+    with app.open_archive() as arch:
+        acc = arch.add_account("home", "imap")
+        ids = [arch.queue_outgoing(acc, "me@x.org", ["a@x.org"], b"x", "s")
+               for _ in range(3)]
+        assert arch.outbox_claim(ids[0], 9e9)
+        arch.outbox_update(ids[1], state="sent")
+    capsys.readouterr()
+    assert run("outbox", "delete", str(ids[0]), secrets=secrets) == 1
+    assert "being sent right now" in capsys.readouterr().err
+    assert run("outbox", "delete", str(ids[1]), secrets=secrets) == 1
+    assert "sent already" in capsys.readouterr().err
+    assert run("outbox", "delete", str(ids[2]), secrets=secrets) == 0
+    with app.open_archive() as arch:
+        assert sorted(i["state"] for i in arch.outbox_items()) == ["sending", "sent"]

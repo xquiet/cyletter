@@ -167,8 +167,18 @@ stays at its old version. It took 3.2 s for 101,000 small messages; the file
 grows until its free pages are used again (232 MB to 360 MB in that run), and
 it needs about that much free disk space while it runs.
 
+Version 5 (2026-12-01) adds the outbox state `sending`: a sender claims a
+due row (`queued` to `sending`, one `UPDATE` that also checks `send_after`)
+before SMTP sees the message, so a cancel or an edit from another connection
+cannot be told "not sent" about a message that is on the wire, and two
+senders cannot take the same row. A row found in `sending` when a send run
+starts was left by a run that died; whether the server took it is unknown,
+so it becomes `failed` with a text that says so and is neither sent again
+nor dropped. The state is a `CHECK` on the column, so the (small) outbox
+table is made again by the migration.
+
 A read-only open upgrades nothing. It accepts the formats in
-`schema.READABLE_VERSIONS` (3 and 4), so archive files exported before
+`schema.READABLE_VERSIONS` (3, 4 and 5), so archive files exported before
 version 4 still open, and reads the bytes from where that format keeps them.
 
 Indexes added later (`schema.LATE_INDEXES`, so far `message(folder_id, flags)`

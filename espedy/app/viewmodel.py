@@ -483,7 +483,9 @@ class MailViewModel:
         for i in self.archive.outbox_items():
             if i["state"] == "sent":
                 continue                # out already; only the Sent copy is pending
-            if i["state"] == "failed":
+            if i["state"] == "sending":
+                state, when = "sending", "now"
+            elif i["state"] == "failed":
                 state, when = "failed", i["last_error"]
             elif i["send_after"] > now:
                 state, when = "held", "in " + describe_wait(i["send_after"] - now)
@@ -508,24 +510,21 @@ class MailViewModel:
         envelope recipients no header names.
         """
         item = self._outbox_item(outbox_id)
-        if item["state"] == "sent":
+        # held first, and only if it still waits: from here on no sync can
+        # take it (one being sent or sent already cannot be edited)
+        if not self.archive.outbox_hold(outbox_id, time.time() + self.EDIT_HOLD):
             raise KeyError(outbox_id)
         rendered = render_message(self.archive.outbox_raw(outbox_id))
         draft = make_edit(rendered, from_addr)
         named = {a.lower() for _n, a in getaddresses(draft.to + draft.cc)}
         draft.bcc = [r for r in item["rcpts"] if r.lower() not in named]
         names = {aid: name for aid, name, _k in self.archive.accounts()}
-        self.archive.outbox_update(outbox_id, send_after=time.time() + self.EDIT_HOLD)
         return draft, names.get(item["account_id"]), (item["state"], item["send_after"])
 
     def outbox_restore(self, outbox_id, restore):
         """The edit was dropped: the message waits again as it did."""
         _state, send_after = restore
-        try:
-            self._outbox_item(outbox_id)
-        except KeyError:
-            return
-        self.archive.outbox_update(outbox_id, send_after=send_after)
+        self.archive.outbox_hold(outbox_id, send_after)
 
     def outbox_send_now(self, outbox_id):
         """Release a held message (or retry a failed one) at the next sync."""
@@ -536,10 +535,12 @@ class MailViewModel:
         elif item["state"] == "queued":
             self.archive.outbox_update(outbox_id, send_after=time.time())
 
-    def outbox_cancel(self, outbox_id):
-        """Drop a message that has not gone out yet."""
-        if self._outbox_item(outbox_id)["state"] != "sent":
-            self.archive.outbox_delete(outbox_id)
+    def outbox_cancel(self, outbox_id) -> bool:
+        """Drop a message that has not gone out yet. False when it is too
+        late: it is with the server right now, or was sent. The check and
+        the removal are one statement, so the answer cannot be wrong about a
+        message a sync is taking at this moment."""
+        return self.archive.outbox_drop_waiting(outbox_id)
 
     def _outbox_item(self, outbox_id):
         for item in self.archive.outbox_items():

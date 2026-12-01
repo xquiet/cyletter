@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Archive schema, version 3."""
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 # Formats a read-only open accepts as they are (nothing is upgraded there):
-# 3 keeps the message bytes in the message row, 4 in message_raw.
-READABLE_VERSIONS = (3, 4)
+# 3 keeps the message bytes in the message row, 4 and 5 in message_raw (5
+# only adds an outbox state, and a read-only open never looks at the outbox).
+READABLE_VERSIONS = (3, 4, 5)
 APPLICATION_ID = 0x45535044  # "ESPD"
 
 TABLES = """
@@ -85,21 +86,25 @@ CREATE TABLE pending_op (
 );
 """
 
-OUTBOX = """
-CREATE TABLE outbox (
+# States of an outbox row: "queued" waits (until send_after); "sending" is
+# claimed by a sender and with the SMTP server right now, so it can no longer
+# be cancelled or edited; "sent" was accepted and only waits for its copy in
+# the Sent folder; "failed" needs the user.
+_OUTBOX_COLUMNS = """
     id         INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
     mail_from  TEXT NOT NULL,
     rcpts      TEXT NOT NULL,
     subject    TEXT NOT NULL DEFAULT '',
     raw        BLOB NOT NULL,
-    state      TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'failed')),
+    state      TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'sent', 'failed')),
     attempts   INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
     created    INTEGER NOT NULL,
     send_after INTEGER NOT NULL DEFAULT 0     -- held until this time (send later)
-);
 """
+
+OUTBOX = "\nCREATE TABLE outbox (" + _OUTBOX_COLUMNS + ");\n"
 
 # Indexes added after an archive format was fixed. They change no data and an
 # older espedy ignores them, so they are not a new format (which would stop
@@ -121,6 +126,15 @@ MIGRATIONS = {
         "SELECT id, raw_codec, raw FROM message",
         "ALTER TABLE message DROP COLUMN raw",
         "ALTER TABLE message DROP COLUMN raw_codec"),
+    # the outbox learns the state "sending"; a CHECK cannot be altered, so
+    # the (small) table is made again
+    4: ("CREATE TABLE outbox_new (" + _OUTBOX_COLUMNS + ")",
+        "INSERT INTO outbox_new(id, account_id, mail_from, rcpts, subject, raw, "
+        "state, attempts, last_error, created, send_after) "
+        "SELECT id, account_id, mail_from, rcpts, subject, raw, state, attempts, "
+        "last_error, created, send_after FROM outbox",
+        "DROP TABLE outbox",
+        "ALTER TABLE outbox_new RENAME TO outbox"),
 }
 
 # Derived data: dropped and rebuilt by Archive.reindex(); optional because the

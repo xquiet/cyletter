@@ -3,6 +3,8 @@
 
 import argparse
 import asyncio
+import contextlib
+import fcntl
 import getpass
 import logging
 import os
@@ -104,11 +106,17 @@ class App:
         register_secret(pw)
         return pw
 
+    ARCHIVE_WAIT = 60.0
+
     def open_archive(self):
         if not self.paths.archive.exists():
             raise CliError("no archive; run 'espedy init' first")
         try:
-            return Archive.open(self.paths.archive, self.passphrase())
+            # Background work (a sync, a command) can wait out a long write
+            # of another connection, such as an import in the window, where
+            # the default 5 s ended in "database is locked".
+            return Archive.open(self.paths.archive, self.passphrase(),
+                                wait=self.ARCHIVE_WAIT)
         except WrongPassphrase:
             raise CliError("wrong passphrase") from None
 
@@ -359,6 +367,24 @@ class App:
                 a.name, a.username, a.host, a.port, a.security,
                 "  oauth2/" + a.oauth_provider if a.auth == "oauth2" else ""))
 
+    @contextlib.contextmanager
+    def _sync_lock(self):
+        """One sync of a profile at a time, across processes (the window and
+        an `espedy sync` from cron): two of them sending the outbox could
+        deliver a message twice. The lock is on a file beside the archive
+        and goes away with the process that holds it."""
+        path = str(self.paths.archive) + ".lock"
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise CliError("another espedy is syncing this profile; try "
+                               "again when it has finished") from None
+            yield
+        finally:
+            os.close(fd)                # closing releases the lock
+
     async def sync(self, names=None, quick=False):
         """Sync the accounts. *quick*: only what the queued work needs: send
         what is due, push the changes, and pull the folders they touch plus
@@ -374,7 +400,7 @@ class App:
         # One account that cannot sync (server down, wrong password) does not
         # keep the others from syncing; its error is raised when all are done.
         first_error = None
-        with self.open_archive() as arch:
+        with self._sync_lock(), self.open_archive() as arch:
             for n, acc in enumerate(accounts):
                 try:
                     await self._sync_one(arch, acc, quick)
@@ -417,6 +443,8 @@ class App:
             self.out("  pushed %d change(s)" % results.push.done)
             for kind, reason in results.push.dropped:
                 self.out("  dropped %s change: %s" % (kind, reason))
+        for path in results.pruned:
+            self.out("  %-30s removed: the server no longer has it" % path)
         for name, r in sorted(results.items()):
             if r.error:
                 self.out("  %-30s skipped: %s" % (name, r.error))
@@ -560,7 +588,8 @@ class App:
     def _has_work(arch, acc, acc_id) -> bool:
         """Something of this account waits for the server: a queued change,
         a Sent copy to file, or mail that is due."""
-        if arch.pending_ops(acc_id) or arch.outbox_items(acc_id, state="sent"):
+        if arch.pending_ops(acc_id) or arch.outbox_items(acc_id, state="sent") \
+                or arch.outbox_items(acc_id, state="sending"):
             return True
         now = time.time()
         return acc.can_send and any(
@@ -568,7 +597,9 @@ class App:
             for i in arch.outbox_items(acc_id, state="queued"))
 
     async def _send_one(self, arch, acc, acc_id):
-        if not acc.can_send or not arch.outbox_items(acc_id, state="queued"):
+        if not acc.can_send or not (
+                arch.outbox_items(acc_id, state="queued")
+                or arch.outbox_items(acc_id, state="sending")):   # left by a dead run
             return
         res = await send_outbox(arch, acc_id, self._sender(acc))
         if res.sent:
@@ -850,7 +881,13 @@ class App:
                 if outbox_id not in states:
                     raise CliError("no such outbox entry: %s" % outbox_id)
                 if action == "delete":
-                    arch.outbox_delete(outbox_id)
+                    if not arch.outbox_drop_waiting(outbox_id):
+                        raise CliError(
+                            "outbox #%d is %s: too late to delete it"
+                            % (outbox_id, "being sent right now"
+                               if states[outbox_id] == "sending" else
+                               "sent already, only its Sent copy is still to "
+                               "be filed"))
                 elif action == "send-now":
                     if states[outbox_id] != "queued":
                         raise CliError("outbox #%d is %s, not waiting to be sent"
