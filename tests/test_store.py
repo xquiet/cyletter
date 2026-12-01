@@ -142,3 +142,37 @@ def test_version_1_archive_is_upgraded_and_newer_refused(tmp_path):
         b._conn.commit()
     with pytest.raises(ArchiveError, match="newer"):
         Archive.open(path, "pw")
+
+
+def test_unread_index_is_added_to_an_older_archive_without_a_new_format(tmp_path):
+    """The (folder_id, flags) index is no format change: an archive made
+    before it gets it at the next writable open and keeps its version, so
+    older archive files still open read-only."""
+    from espedy.core.store import schema
+    path = tmp_path / "old.espedy"
+    with Archive.create(path, "pw") as a:
+        acc = a.add_account("srv", "imap")
+        f = a.add_folder(acc, "INBOX")
+        a.add_message(f, b"Subject: a\r\n\r\nx", uid=1)
+        a.add_message(f, b"Subject: b\r\n\r\nx", uid=2, flags="\\Seen \\Flagged")
+        a.add_message(f, b"Subject: c\r\n\r\nx", uid=3, flags="\\SeenNot")
+        with a.transaction():
+            a._conn.execute("DROP INDEX message_folder_flags")
+        a.make_portable()
+
+    def indexes(arch):
+        return {r[0] for r in arch._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'")}
+    with Archive.open(path, "pw", readonly=True) as a:      # works without it
+        assert "message_folder_flags" not in indexes(a)
+        assert a.folder_unread() == {f: 2}
+    with Archive.open(path, "pw") as a:
+        assert "message_folder_flags" in indexes(a)
+        assert a._conn.execute("PRAGMA user_version").fetchone()[0] == \
+            schema.SCHEMA_VERSION
+        assert a.folder_unread() == {f: 2}
+        plan = " ".join(r[3] for r in a._conn.execute(
+            "EXPLAIN QUERY PLAN SELECT folder_id, count(*) FROM message WHERE "
+            "instr(' ' || coalesce(flags, '') || ' ', ?) = 0 GROUP BY folder_id",
+            (" \\Seen ",)))
+        assert "COVERING INDEX message_folder_flags" in plan, plan

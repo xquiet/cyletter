@@ -686,6 +686,17 @@ def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
         assert run("account", "edit", "nobody", "--port", "1", secrets=secrets) == 1
         assert load_accounts(home / "config.toml") == [acc]
 
+        # adding an account tries the sending server too; a new password is
+        # decided by the server that holds the mail alone
+        app = cli.App(Paths.default(), secrets, out=lines.append)
+        with pytest.raises(cli.CliError, match="sending does not"):
+            asyncio.run(app.check_account(acc, "new-pw"))   # SMTP wants "secret"
+        server.smtp.users["ada"] = "new-pw"
+        assert asyncio.run(app.check_account(acc, "new-pw"))
+        del server.smtp.users["ada"]
+        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "new-pw")
+        assert run("account", "password", "home", secrets=secrets) == 0
+
         # remove: unsent mail is not thrown away silently
         assert run("compose", "--to", "bob@x.org", "-m", "hi", "--delay", "600",
                    secrets=secrets) == 0

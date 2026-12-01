@@ -83,7 +83,8 @@ def to_config(form: AccountForm) -> AccountConfig:
         raise ConfigError("SMTP server is missing")
     oauth = form.sign_in != "password"
     if oauth and not form.oauth_client_id.strip():
-        raise ConfigError("%s sign-in needs your own client id (see the README)"
+        raise ConfigError("%s sign-in needs a client id that you register "
+                          "yourself; Help > Manual says how"
                           % form.sign_in.capitalize())
     if not oauth and not form.password:
         raise ConfigError("enter the password")

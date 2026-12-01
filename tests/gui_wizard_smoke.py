@@ -68,7 +68,9 @@ def main():
         asyncio.set_event_loop(loop)
         holder["imap"] = FakeImapServer(tls=ctx_server, users={"ada@x.org": "pw"},
                                         oauth_tokens={})
-        holder["smtp"] = FakeSmtpServer(tls=ctx_server)
+        # the form also signs in to the sending server before it saves
+        holder["smtp"] = FakeSmtpServer(tls=ctx_server, users={"ada@x.org": "pw"},
+                                        oauth_tokens={})
         loop.run_until_complete(holder["imap"].start())
         loop.run_until_complete(holder["smtp"].start())
         ready.set()
@@ -78,6 +80,7 @@ def main():
     imap, smtp = holder["imap"], holder["smtp"]
     oauth = FakeOAuth()
     imap.oauth_tokens = oauth.issued
+    smtp.oauth_tokens = oauth.issued
     oauth.user = "ada@x.org"
 
     arch = Archive.create(tmp / "a.espedy", "pw")
@@ -127,7 +130,7 @@ def main():
     # 2. detect fills servers from a Gmail address and switches to Google
     def detect(dlg):
         fill(dlg, "E-mail address", "me@gmail.com")
-        yield press(dlg, "&Detect servers")
+        yield press(dlg, "&Guess servers")
         errors.append((find(dlg, "IMAP server").value(), find(dlg, "SMTP server").value(),
                        find(dlg, "Sign in with").value()))
         yield press(dlg, "&Cancel")
@@ -144,7 +147,7 @@ def main():
         find(dlg, "IMAP port").setValue(imap.port)
         fill(dlg, "SMTP server", "127.0.0.1")
         find(dlg, "SMTP port").setValue(smtp.port)
-        find(dlg, "SMTP security").setValue("tls")
+        find(dlg, "SMTP security").setValue("SSL/TLS")
 
     def wrong(dlg):
         server_fields(dlg, "nope")

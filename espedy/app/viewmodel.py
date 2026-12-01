@@ -2,10 +2,11 @@
 """Toolkit-free state behind the main window: tree, list and reading pane."""
 
 import html as _html
+import json
 import logging
 import threading
 import time
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
@@ -145,6 +146,7 @@ class MailViewModel:
                 clean = str
             nodes = {}
             root = FolderNode(name, None, [], aid, kind, slot)
+            unread = arch.folder_unread()
             for fid, path, _su, count in arch.folder_paths(aid):
                 parts = path.split("/")
                 parent = root
@@ -156,7 +158,10 @@ class MailViewModel:
                         parent.children.append(node)
                     parent = nodes[key]
                 parent.folder_id = slot * SLOT + fid
-                if count:
+                # "INBOX (2/120)": two unread of 120; "Sent (40)": all read
+                if unread.get(fid):
+                    parent.label = "%s (%d/%d)" % (clean(parts[-1]), unread[fid], count)
+                elif count:
                     parent.label = "%s (%d)" % (clean(parts[-1]), count)
             roots.append(root)
         return roots
@@ -181,6 +186,25 @@ class MailViewModel:
                            subject,
                            "\\Flagged" in (flags or "").split())
                 for mid, _uid, date, subject, sender, flags, att in rows], truncated
+
+    SEARCH_LIMIT = 200
+
+    def search(self, text) -> tuple[list[MessageRow], bool]:
+        """Mail of the profile matching *text*, newest first, as list rows;
+        the second value tells that more matched than are shown."""
+        ids = self.archive.search(text, self.SEARCH_LIMIT + 1)
+        truncated = len(ids) > self.SEARCH_LIMIT
+        found = []
+        for mid in ids[:self.SEARCH_LIMIT]:
+            row = self.archive.message_row(mid)
+            if row is not None:
+                found.append(row)
+        found.sort(key=lambda r: (r[3] or 0, r[0]), reverse=True)
+        return [MessageRow(mid, "\\Seen" not in (flags or "").split(), bool(att),
+                           _fmt_date(date), _sender_shown(sender), subject,
+                           "\\Flagged" in (flags or "").split())
+                for mid, _fid, _uid, date, subject, sender, _rcpts, flags, att
+                in found], truncated
 
     def default_folder(self):
         """The first account's inbox, opened when nothing is shown yet."""
@@ -449,6 +473,39 @@ class MailViewModel:
                                   safe_label(i["subject"] or "(no subject)", 200)))
         return rows
 
+    EDIT_HOLD = 10 * 365 * 24 * 3600    # "not before the editing is over"
+
+    def outbox_take(self, outbox_id, from_addr):
+        """Start editing a message that waits in the outbox.
+
+        Returns ``(draft, account name, restore)``. The message is put on
+        hold meanwhile, so a sync cannot send the old text while the new one
+        is being written; `outbox_restore(outbox_id, restore)` gives it its
+        time back when the edit is dropped, `outbox_cancel` removes it when
+        the new text was sent or saved. KeyError when it is gone or already
+        sent. Bcc recipients are not in the stored headers: they are the
+        envelope recipients no header names.
+        """
+        item = self._outbox_item(outbox_id)
+        if item["state"] == "sent":
+            raise KeyError(outbox_id)
+        rendered = render_message(self.archive.outbox_raw(outbox_id))
+        draft = make_edit(rendered, from_addr)
+        named = {a.lower() for _n, a in getaddresses(draft.to + draft.cc)}
+        draft.bcc = [r for r in item["rcpts"] if r.lower() not in named]
+        names = {aid: name for aid, name, _k in self.archive.accounts()}
+        self.archive.outbox_update(outbox_id, send_after=time.time() + self.EDIT_HOLD)
+        return draft, names.get(item["account_id"]), (item["state"], item["send_after"])
+
+    def outbox_restore(self, outbox_id, restore):
+        """The edit was dropped: the message waits again as it did."""
+        _state, send_after = restore
+        try:
+            self._outbox_item(outbox_id)
+        except KeyError:
+            return
+        self.archive.outbox_update(outbox_id, send_after=send_after)
+
     def outbox_send_now(self, outbox_id):
         """Release a held message (or retry a failed one) at the next sync."""
         item = self._outbox_item(outbox_id)
@@ -475,6 +532,45 @@ class MailViewModel:
 
     def pending_changes(self) -> int:
         return len(self.archive.pending_ops())
+
+    # -- remote content: senders the user always loads it for ---------------
+
+    REMOTE_SENDERS_MAX = 2000
+
+    def _remote_senders(self) -> list:
+        try:
+            found = json.loads(self.archive.meta("remote_senders") or "[]")
+        except ValueError:
+            return []
+        return [a for a in found if isinstance(a, str)] if isinstance(found, list) else []
+
+    @staticmethod
+    def sender_address(rendered: RenderedMessage) -> str:
+        """The address in From, lower case; "" when there is not exactly one."""
+        found = [a for _n, a in getaddresses([rendered.sender or ""]) if a]
+        return found[0].lower() if len(found) == 1 and "@" in found[0] else ""
+
+    def remote_allowed(self, rendered: RenderedMessage) -> bool:
+        """The user chose to always load remote content for this sender.
+        The list is kept in the archive, encrypted like the mail."""
+        addr = self.sender_address(rendered)
+        return bool(addr) and addr in self._remote_senders()
+
+    def allow_remote_sender(self, rendered: RenderedMessage) -> str:
+        """Remember the sender of *rendered*; returns the address, or ""
+        when the message has no single sender address to remember."""
+        addr = self.sender_address(rendered)
+        if addr:
+            senders = [a for a in self._remote_senders() if a != addr] + [addr]
+            self.archive.set_meta("remote_senders", json.dumps(
+                senders[-self.REMOTE_SENDERS_MAX:]))
+        return addr
+
+    def forget_remote_senders(self) -> int:
+        """Empty the list; returns how many senders were on it."""
+        n = len(self._remote_senders())
+        self.archive.set_meta("remote_senders", "[]")
+        return n
 
     def body_for_view(self, rendered: RenderedMessage) -> str:
         """The mail body for the sanitising view, and nothing else.
@@ -508,6 +604,22 @@ class MailViewModel:
             for k, v in rows)
         return ('<table style="font-family:sans-serif;font-size:90%%;'
                 'width:100%%">%s</table>' % cells)
+
+    @staticmethod
+    def report_html(lines, problems) -> str:
+        """The sync report as a document for a sanitising view: the lines
+        that need attention first, then everything the run logged. Lines can
+        quote servers and mail, so all of it is escaped."""
+        def block(rows):
+            return ('<pre style="white-space:pre-wrap;font-size:90%%">%s</pre>'
+                    % _html.escape("\n".join(strip_controls(r) for r in rows)))
+        out = []
+        if problems:
+            out.append("<h3>Problems (%d)</h3>%s" % (len(problems), block(problems)))
+        else:
+            out.append("<p>No problems in the last run.</p>")
+        out.append("<h3>Everything the last run logged</h3>%s" % block(lines))
+        return "".join(out)
 
     @staticmethod
     def headers_text(rendered: RenderedMessage) -> str:

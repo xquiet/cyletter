@@ -32,10 +32,19 @@ def vm(tmp_path, monkeypatch):
 def test_folder_tree_nesting_and_counts(vm):
     (root,) = vm.folder_tree()
     labels = {c.label: c for c in root.children}
-    assert set(labels) == {"INBOX (2)", "Work"}
+    assert set(labels) == {"INBOX (1/2)", "Work"}      # one unread of two
     assert labels["Work"].folder_id is not None
     (proj,) = labels["Work"].children
-    assert proj.label == "Projects (1)" and proj.folder_id == vm.ids["proj"]
+    assert proj.label == "Projects (1/1)" and proj.folder_id == vm.ids["proj"]
+    # read mail shows the total alone, and the count follows the flags
+    mid = vm.archive.list_messages(vm.ids["proj"])[0][0]
+    with vm.archive.transaction():
+        vm.archive._conn.execute(
+            "UPDATE message SET flags = ? WHERE id = ?", ("\\Seen", mid))
+    (root,) = vm.folder_tree()
+    work = [c for c in root.children if c.label == "Work"][0]
+    assert work.children[0].label == "Projects (1)"
+    assert vm.archive.folder_unread() == {vm.ids["inbox"]: 1}
 
 
 def test_messages_newest_first_and_unread(vm):
@@ -277,3 +286,85 @@ def test_new_passphrase_must_be_given_twice_alike():
     assert "Enter" in new_passphrase_problem("", "")
     assert "differ" in new_passphrase_problem("correct horse", "correct horsf")
     assert new_passphrase_problem("correct horse", "correct horse") is None
+
+
+def test_outbox_message_can_be_taken_back_for_editing(vm, monkeypatch):
+    from espedy.app import viewmodel
+    from espedy.core.mime import Draft
+    monkeypatch.setattr(viewmodel.time, "time", lambda: 1000.0)
+    oid = vm.queue_draft(Draft(from_addr="Me <me@x.org>", to=["Bob <bob@x.org>"],
+                               cc=["cy@x.org"], bcc=["hid@x.org"],
+                               subject="plan", body="first text"), "home", 60)
+    draft, account, restore = vm.outbox_take(oid, "Me <me@x.org>")
+    assert account == "home" and draft.subject == "plan"
+    assert draft.body.strip() == "first text"
+    assert draft.to == ["Bob <bob@x.org>"] and draft.cc == ["cy@x.org"]
+    assert draft.bcc == ["hid@x.org"]           # from the envelope, not a header
+    # held while it is edited: a sync must not send the old text
+    (item,) = vm.archive.outbox_items()
+    assert item["send_after"] > 1000 + 3600 * 24 * 365
+    vm.outbox_restore(oid, restore)             # the edit was dropped
+    (item,) = vm.archive.outbox_items()
+    assert item["send_after"] == 1060
+    # sent again from the compose window: the old one leaves the outbox
+    draft, account, restore = vm.outbox_take(oid, "Me <me@x.org>")
+    draft.body = "second text"
+    new = vm.queue_draft(draft, account, 0)
+    vm.outbox_cancel(oid)
+    (item,) = vm.archive.outbox_items()
+    assert item["id"] == new and sorted(item["rcpts"]) == \
+        ["bob@x.org", "cy@x.org", "hid@x.org"]
+    assert b"second text" in vm.archive.outbox_raw(new)
+    with pytest.raises(KeyError):
+        vm.outbox_take(oid, "Me <me@x.org>")
+    vm.outbox_restore(oid, restore)             # gone: nothing to restore
+
+
+def test_sync_report_puts_problems_first_and_escapes(vm):
+    lines = ["12:00:00 INFO    espedy.app: sync started",
+             "12:00:01 WARNING espedy.core.sync.push: change 1 <b>dropped</b>"]
+    doc = vm.report_html(lines, lines[1:])
+    assert doc.index("Problems (1)") < doc.index("Everything the last run logged")
+    assert "<b>dropped" not in doc and doc.count("&lt;b&gt;dropped") == 2
+    assert "No problems" in vm.report_html(lines[:1], [])
+
+
+def test_remote_content_can_be_allowed_per_sender(vm):
+    from espedy.core.mime import render_message
+
+    def msg(sender):
+        return render_message(b"From: " + sender + b"\r\nSubject: s\r\n\r\nx")
+    news = msg(b"News <News@Shop.example>")
+    assert not vm.remote_allowed(news)
+    assert vm.allow_remote_sender(news) == "news@shop.example"
+    assert vm.remote_allowed(news)
+    assert vm.remote_allowed(msg(b"other name <news@shop.example>"))
+    assert not vm.remote_allowed(msg(b"News <news@shop.example.evil.example>"))
+    # no single sender address: nothing to remember, nothing allowed
+    for odd in (b"", b"nobody", b"a@x.org, news@shop.example"):
+        assert vm.allow_remote_sender(msg(odd)) == "" and not vm.remote_allowed(msg(odd))
+    assert vm.allow_remote_sender(news) == "news@shop.example"      # no duplicate
+    assert vm._remote_senders() == ["news@shop.example"]
+    # a damaged list means "nobody", not a crash
+    vm.archive.set_meta("remote_senders", "{not json")
+    assert not vm.remote_allowed(news)
+    vm.allow_remote_sender(news)
+    assert vm.forget_remote_senders() == 1 and not vm.remote_allowed(news)
+
+
+def test_search_gives_list_rows_newest_first(vm, monkeypatch):
+    inbox = vm.ids["inbox"]
+    a = vm.archive
+    old = a.add_message(inbox, mail(41).replace(b"Subject: ", b"Subject: wumpus "), uid=41)
+    new = a.add_message(inbox, mail(42).replace(b"Subject: ", b"Subject: wumpus "), uid=42)
+    with a.transaction():
+        a._conn.execute("UPDATE message SET date = 100 WHERE id = ?", (old,))
+        a._conn.execute("UPDATE message SET date = 200 WHERE id = ?", (new,))
+    rows, truncated = vm.search("wumpus")
+    assert [r.message_id for r in rows] == [new, old] and not truncated
+    assert rows[0].unread and "wumpus" in rows[0].subject
+    assert vm.search("no such word anywhere") == ([], False)
+    assert vm.search("   ") == ([], False)
+    monkeypatch.setattr(type(vm), "SEARCH_LIMIT", 1)
+    rows, truncated = vm.search("wumpus")
+    assert len(rows) == 1 and truncated

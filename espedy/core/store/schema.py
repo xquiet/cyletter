@@ -62,6 +62,7 @@ CREATE TABLE message (
     UNIQUE (folder_id, uid)
 );
 CREATE INDEX message_folder_date ON message(folder_id, date);
+CREATE INDEX message_folder_flags ON message(folder_id, flags);
 CREATE INDEX message_msgid ON message(msgid);
 CREATE INDEX message_hash ON message(rfc822_hash);
 
@@ -89,6 +90,14 @@ CREATE TABLE outbox (
     send_after INTEGER NOT NULL DEFAULT 0     -- held until this time (send later)
 );
 """
+
+# Indexes added after an archive format was fixed. They change no data and an
+# older espedy ignores them, so they are not a new format (which would stop
+# older archive files from opening read-only): a writable open makes them
+# when they are missing.
+LATE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS message_folder_flags ON message(folder_id, flags)",
+)
 
 # Upgrade steps: MIGRATIONS[v] turns a version v archive into version v + 1.
 MIGRATIONS = {

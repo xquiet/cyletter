@@ -1,9 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <h1>espedy manual</h1>
 <p>Version @VERSION@. espedy is a mail client for IMAP and SMTP accounts. It keeps a
-copy of your mail in an encrypted archive on this computer, so you can read it
-without a connection. Searching is on the command line for now:
-<code>espedy search WORDS</code>.</p>
+copy of your mail in an encrypted archive on this computer, so you can read and
+search it without a connection.</p>
 
 <h2>Getting started</h2>
 <p>Open the window with <code>espedy gui</code>. The first time it asks you to
@@ -15,11 +14,21 @@ the passphrase is kept in the system keyring, so you are not asked for it again.
 <b>Add a mail account</b> form opens by itself; later it is under
 <b>File &gt; Add account...</b>.</p>
 <ul>
-<li>Type your e-mail address and press <b>Detect servers</b>: espedy fills in the
-IMAP and SMTP servers when it can find them.</li>
+<li>Type your e-mail address and press <b>Guess servers</b>: for Google and
+Microsoft addresses espedy knows the servers; for any other address it fills in
+the usual names (imap. and smtp. before your domain) without looking them up, so
+check them against what your provider says.</li>
 <li>Under <b>Sign in with</b>, choose a password, Google or Microsoft. Google and
-Microsoft open your browser to sign in; espedy never sees that password.</li>
-<li><b>Add</b> tests the connection before saving anything.</li>
+Microsoft open your browser to sign in; espedy never sees that password. They
+also need a <b>client id</b>: espedy ships none, so you register an application
+of your own with Google (Google Cloud console, an OAuth client of type "Desktop
+app") or Microsoft (Azure portal, an app registration with a "Mobile and
+desktop" redirect to http://localhost) and paste its client id into the
+form.</li>
+<li>Fill in <b>User name</b> only when your provider gives you one that is not
+your address.</li>
+<li><b>Add</b> tests the connection before saving anything: signing in to read
+mail, and signing in to the server that sends it.</li>
 </ul>
 <p>Passwords and sign-in tokens go to the system keyring, never to the
 configuration file.</p>
@@ -32,17 +41,26 @@ terminal with <code>espedy account edit NAME</code>.</p>
 
 <h2>Reading mail</h2>
 <p>Folders are on the left, the messages of the selected folder in the middle
-and the selected message below them.</p>
+and the selected message below them. A folder shows how many messages it holds;
+<b>INBOX (2/120)</b> means 2 unread of 120.</p>
 <ul>
 <li>The <b>Status</b> column of the list shows <b>N</b> for a message you have
 not read, <b>@</b> for one with attachments and <b>!</b> for a flagged one. Dates
 are in your local time.</li>
+<li>The list shows the newest 2000 messages of a folder.
+<b>Message &gt; Search all mail...</b> finds messages in every folder by words in the subject, the
+sender, the recipients or the text; the list then shows what was found until
+you pick a folder again.</li>
 <li>The first time a folder is synchronised, only its newest 25 messages are
 downloaded. <b>Load 25 older messages</b> under the list fetches the next ones.</li>
 <li><b>Plain text</b> shows the text version of a message instead of its HTML.</li>
 <li>Pictures and other content from the internet are blocked, because they tell
-the sender when you read the mail. <b>Load remote content</b> shows them for the
-message you are reading.</li>
+the sender when you read the mail; a line above the message says when that
+happened. <b>Load remote content</b> shows them for the message you are reading,
+<b>Always for this sender</b> for every message from that address from now on.
+The sender address of a mail can be forged, so use that only for senders whose
+pictures you do not mind loading. <b>File &gt; Preferences...</b> can forget
+those senders.</li>
 <li>Clicking a link never opens it straight away: espedy shows where it really
 leads, warns about tricks such as look-alike addresses, and asks first.</li>
 <li>Attachments are listed under the message. <b>Save...</b> stores one;
@@ -54,9 +72,11 @@ them. Changes apply at once and reach the server at the next synchronisation.</l
 can still get it back. When it is in the Trash already, when the account has no
 Trash folder, or when the message is in a local archive, it is deleted for good
 and espedy asks first. After a delete or a move the next message opens.</li>
-<li>Right-click a message in the list (F2 in a terminal) to move it or copy it
-to another folder of the same account, to edit it again, or to delete it. A copy between server
-folders shows up in the destination after the next synchronisation.</li>
+<li><b>Message &gt; Move to...</b> and <b>Copy to...</b> put the message you are
+reading in another folder of the same account or in a local archive. A
+right-click on a message in the list (F2 in a terminal) offers the same, and
+editing it again or deleting it. A copy between server folders shows up in the
+destination after the next synchronisation.</li>
 </ul>
 
 <h2>Writing mail</h2>
@@ -74,8 +94,12 @@ there at once and reaches the server at the next synchronisation. Saving a draft
 you opened from Drafts replaces it. <b>Cancel</b> drops the text.</p>
 <p><b>Hold before sending</b> keeps a message in the outbox for a while, so you can
 still change your mind. <b>File &gt; Preferences...</b> can hold every new
-message. <b>Compose &gt; Outbox...</b> lists the waiting messages: <b>Send now</b>
-releases one, <b>Cancel sending</b> removes it.</p>
+message. <b>Compose &gt; Outbox...</b> lists the waiting messages: <b>Send now /
+retry</b> releases one or tries a failed one again, <b>Edit...</b> takes it back
+into the compose window, <b>Cancel sending</b> removes it.</p>
+<p>With more than one account that can send, <b>From</b> in the compose window
+chooses the sender. <b>Attach...</b> adds a file, <b>Remove attachment...</b>
+takes one off again.</p>
 <p>A message the server accepted is never sent twice. A copy goes to the Sent folder
 on the server.</p>
 
@@ -123,7 +147,7 @@ changes both: what happens after a change (the quick synchronisation, a full
 one, or nothing until the next synchronisation) and how often all folders are
 checked (0 minutes turns that off, also at start).</p>
 <p>When something goes wrong, the status line says so. <b>File &gt; Sync report</b>
-shows what the last run did.</p>
+shows what the last run did, with the problems first.</p>
 <p>When the server cannot be reached, the status line says which server and
 why. Nothing is lost: your changes and the mail you sent stay queued and go out
 at the next synchronisation.</p>

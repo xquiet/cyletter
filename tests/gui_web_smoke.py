@@ -35,6 +35,12 @@ MAIL = (b"From: Ada <ada@x.org>\r\nTo: me@x.org\r\nSubject: Quarterly wumpus\r\n
         b'<p onclick="x()">tail</p>\r\n')
 
 
+def total(label):
+    """("2026", 3) from the tree label "2026 (3)" or "2026 (1/3)" (1 unread)."""
+    name, _, counts = label.rpartition(" (")
+    return name, int(counts.rstrip(")").split("/")[-1])
+
+
 def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name + ("" if cond else "  %s" % detail))
     if not cond:
@@ -202,7 +208,7 @@ def local_archive_checks(win, arch, inbox, tmp):
     check("copy into the local archive is immediate",
           "message copied" in win.status.text()
           and win.vm.pending_changes() == pending
-          and win.tree_items[deep].label() == "2026 (1)", win.status.text())
+          and total(win.tree_items[deep].label()) == ("2026", 1), win.status.text())
 
     out = tmp / "keep.espedy"
     win.ui.app().askForSaveFileName = lambda *a: str(out)
@@ -286,7 +292,7 @@ def more_local_checks(win, arch, inbox, out, node_item, pick, answers, asked):
           and arch.folder_signature(deep)[0] == 2
           and win.vm.pending_changes() == pending + 1
           and "server copy" in win.status.text()
-          and win.tree_items[deep].label() == "2026 (2)", win.status.text())
+          and total(win.tree_items[deep].label()) == ("2026", 2), win.status.text())
 
     # right-click on the tree
     menus = []
@@ -471,6 +477,23 @@ def main():
     check("link event reaches window", win.handle(ev) is True and
           len(opened) == 1 and "https://example.com/offer" in opened[0], opened)
 
+    check("blocked remote content is said, not only shown by a button",
+          win.lbl_remote.text() == win.REMOTE_BLOCKED
+          and win.btn_remote_sender.isEnabled(), win.lbl_remote.text())
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.WidgetEvent,
+                              "widget": lambda s: win.btn_remote_sender})())
+    check("always for this sender: loaded now and remembered",
+          win.view.allowRemote() and win.lbl_remote.text() == ""
+          and not win.btn_remote.isEnabled()
+          and win.vm.remote_allowed(win.current_rendered), win.status.text())
+    win.show_message(mid)
+    check("next message of that sender loads its pictures", win.view.allowRemote()
+          and win.lbl_remote.text() == "")
+    win.vm.forget_remote_senders()
+    win.show_message(mid)
+    check("forgotten sender is blocked again", not win.view.allowRemote()
+          and win.lbl_remote.text() == win.REMOTE_BLOCKED)
+
     win.vm.plain_text = True
     win.view.setHtml(win.vm.body_for_view(win.current_rendered))
     time.sleep(0.3)
@@ -525,10 +548,18 @@ def main():
           and Path(opened_files[0]).read_bytes() == b"MZ")
     win.sync_log = ["  outbox #1 FAILED: 550 no such user", "  INBOX +0 -0 ~0"]
     shown = []
-    win._popup = lambda msg, *a, **k: shown.append((msg, k)) or True
+    real_html_dialog = win._html_dialog
+    win._html_dialog = shown.append
+    win.sync_log.append("12:00:00 WARNING espedy.core.sync.push: change 1 <b>dropped</b>")
     win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
                               "item": lambda s: win.mi_report})())
-    check("sync report shows problems", shown and "FAILED" in shown[0][0], shown)
+    check("sync report shows the run, problems first, escaped",
+          shown and "FAILED" in shown[0] and "Problems (1)" in shown[0]
+          and shown[0].index("Problems (1)") < shown[0].index("Everything")
+          and "<b>dropped" not in shown[0] and "&lt;b&gt;dropped" in shown[0], shown)
+    win._html_dialog = real_html_dialog
+
+    win._popup = lambda msg, *a, **k: shown.append((msg, k)) or True
     opened_dirs = []
     win._open_file = lambda p: opened_dirs.append(p) or True
     win.app.paths.log_dir.mkdir(parents=True, exist_ok=True)
@@ -772,6 +803,49 @@ def main():
     else:
         print("skip context menu: this python-manatools has none")
 
+    # Message > Move to... / Copy to...: the folder comes from a popup
+    win.show_folder(inbox)
+    win.show_message(win.table._rows[0].data())
+    offered = []
+    win.choose_folder = lambda title, ok, targets: offered.append((title, targets)) or None
+    pending_before = win.vm.pending_changes()
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_copy})())
+    check("copy offers folders; cancelling does nothing", len(offered) == 1
+          and offered[0][1] and win.vm.pending_changes() == pending_before, offered)
+    win.choose_folder = lambda title, ok, targets: targets[0][0]
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_copy})())
+    check("copy from the Message menu is queued",
+          win.vm.pending_changes() == pending_before + 1
+          and "cop" in win.status.text(), win.status.text())
+    del win.choose_folder
+
+    # Message > Search all mail...: the list shows the matches until a
+    # folder is picked; a sync or an action keeps the search on screen
+    win._popup = lambda msg, *a, **k: "wumpus"
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_search})())
+    found = len(win.table._rows)
+    check("search fills the list", found > 0 and win.current_folder is None
+          and win.search_text == "wumpus" and "found for wumpus" in win.status.text()
+          and not win.btn_older.isEnabled(), win.status.text())
+    win.show_message(win.table._rows[0].data())
+    win.act_on_message("flag")
+    check("an action keeps the search and the open message",
+          win.search_text == "wumpus" and len(win.table._rows) == found
+          and win.current_message == win.table._rows[0].data())
+    win.runner.done.set()
+    win.poll_sync()
+    check("a sync end keeps the search", win.search_text == "wumpus"
+          and win.current_folder is None and len(win.table._rows) == found)
+    win._popup = lambda msg, *a, **k: "   "
+    win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
+                              "item": lambda s: win.mi_search})())
+    check("an empty search changes nothing", win.search_text == "wumpus")
+    win.show_folder(inbox)
+    check("picking a folder leaves the search", win.search_text is None)
+
     local_archive_checks(win, arch, inbox, tmp)
 
     # the dialogs build on this backend (closed straight away)
@@ -801,6 +875,33 @@ def main():
     check("about metadata set", app_meta.application_name == "espedy"
           and "python-manatools" in app_meta.credits, app_meta.application_name)
     win.factory.createPopupDialog = real_popup
+
+    # Outbox > Edit: back to the compose window; dropped, it waits as before
+    win.auto_sync = False
+    from espedy.core.mime import Draft as _D
+    oid = win.vm.queue_draft(_D(from_addr="me@x.org", to=["bob@x.org"], subject="s",
+                                body="old text"), "home", 600)
+    before = [i for i in arch.outbox_items() if i["id"] == oid][0]["send_after"]
+    seen = []
+    win._compose_dialog = lambda draft, name: seen.append((draft.body, name)) and None
+    win.edit_outbox(oid)
+    now = [i for i in arch.outbox_items() if i["id"] == oid][0]["send_after"]
+    check("dropped edit leaves the message waiting as it was",
+          seen and "old text" in seen[0][0] and seen[0][1] == "home"
+          and now == before, (seen, now, before))
+
+    def resend(draft, name):
+        draft.body = "new text"
+        win.vm.queue_draft(draft, name, 600)
+        return 600
+    win._compose_dialog = resend
+    win.edit_outbox(oid)
+    left = [i["id"] for i in arch.outbox_items()]
+    check("edited message replaces the old one", oid not in left
+          and any(b"new text" in arch.outbox_raw(i) for i in left), left)
+    for i in left:
+        arch.outbox_delete(i)
+    del win._compose_dialog
 
     # File > Accounts...: new password, sign in again, remove
     (home_acc,) = load_accounts(app.paths.config_file)

@@ -142,6 +142,9 @@ class SmtpSender:
                     smtp.login(self.username, self.password or "")
                     log.info("%s: logged in as %r with a password", self.host,
                              self.username)
+            if raw is None:             # check(): connecting and signing in was all
+                log.info("%s: sign-in check passed, nothing sent", self.host)
+                return {}
             rcpts = list(rcpts)
             refused = smtp.sendmail(mail_from, rcpts, raw)
             log.info("%s: message accepted, %d recipient(s), %d refused, %d bytes",
@@ -173,6 +176,11 @@ class SmtpSender:
                     smtp.quit()
                 except Exception:
                     pass
+
+    async def check(self):
+        """Connect and sign in as for a message, send nothing. Raises what
+        `send` would raise for a wrong server, port or password."""
+        await asyncio.to_thread(self.send_sync, None, (), None)
 
     async def send(self, mail_from, rcpts, raw: bytes) -> dict:
         return await asyncio.to_thread(self.send_sync, mail_from, rcpts, raw)

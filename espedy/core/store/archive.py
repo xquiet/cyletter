@@ -149,6 +149,9 @@ class Archive:
                             "this espedy (%d)" % (version, schema.SCHEMA_VERSION))
                 else:
                     cls._upgrade(conn)
+                    with conn:
+                        for statement in schema.LATE_INDEXES:
+                            conn.execute(statement)
             except Exception:
                 conn.close()
                 raise
@@ -237,6 +240,11 @@ class Archive:
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row[0] if row else default
+
+    def set_meta(self, key, value):
+        """Store a profile-wide value in the encrypted archive."""
+        with self.transaction():
+            self._set_meta(key, value)
 
     def _set_meta(self, key, value):
         self._conn.execute(
@@ -364,6 +372,15 @@ class Archive:
                 cur = cur_parent
             out.append((fid, "/".join(reversed(parts)), su, counts.get(fid, 0)))
         return sorted(out, key=lambda r: r[1].lower())
+
+    def folder_unread(self) -> dict:
+        """``{folder_id: unread messages}`` for the folders that have any.
+        Answered from the (folder_id, flags) index alone, without reading
+        a message row."""
+        return dict(self._conn.execute(
+            "SELECT folder_id, count(*) FROM message "
+            "WHERE instr(' ' || coalesce(flags, '') || ' ', ?) = 0 "
+            "GROUP BY folder_id", (" \\Seen ",)))
 
     def folders(self, account_id):
         return self._conn.execute(

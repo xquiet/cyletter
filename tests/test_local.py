@@ -149,7 +149,7 @@ def test_view_model_tree_and_targets(arch):
     assert vm.folder_targets(mid) == vm.folder_targets(mid, "copy") == [
         (sent, "Sent"), (work, "Keep/Work"), (deep, "Keep/Work/2026")]
     assert vm.copy(mid, deep) == "copied"
-    assert vm.folder_tree()[1].children[0].children[0].label == "2026 (1)"
+    assert vm.folder_tree()[1].children[0].children[0].label == "2026 (1/1)"
     # local mail moves inside its archive and to other local archives
     other = vm.create_local_archive("Other")
     box = vm.add_local_folder(vm.folder_tree()[2], "Box")
@@ -372,7 +372,7 @@ def test_view_model_rename_and_delete_nodes(arch):
     work = vm.add_local_folder(root, "Work")
     arch.add_message(work, mail(1))
     node = vm.folder_tree()[1].children[0]
-    assert vm.node_name(node) == "Work" and node.label == "Work (1)"
+    assert vm.node_name(node) == "Work" and node.label == "Work (1/1)"
     assert vm.node_contents(node) == (1, 1) and vm.node_folder_ids(node) == {work}
     assert vm.rename_node(node, "Jobs") == "Jobs"
     assert vm.rename_node(root, "Kept") == "Kept"
@@ -442,7 +442,7 @@ def test_view_model_attached_file_is_read_only(arch, tmp_path):
         _mine, root = vm.folder_tree()
         assert (root.label, root.kind, root.slot) == ("Keep [read-only]", "attached", slot)
         inv = root.children[0].children[0]
-        assert inv.label == "Invoices (2)" and inv.folder_id > SLOT
+        assert inv.label == "Invoices (1/2)" and inv.folder_id > SLOT
         rows, _trunc = vm.messages(inv.folder_id)
         assert [r.subject for r in rows] == ["msg 2", "msg 1"]
         assert [r.unread for r in rows] == [True, False]
@@ -496,7 +496,7 @@ def test_attached_names_are_made_safe(arch, tmp_path):
     vm.attach(path, GOOD)
     (root,) = vm.folder_tree()
     text = root.label + root.children[0].label
-    assert not set(text) & set("\x1b\u202e\x07<>") and "(1)" in text
+    assert not set(text) & set("\x1b\u202e\x07<>") and "(1/1)" in text
     vm.close_attached()
 
 

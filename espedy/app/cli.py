@@ -209,7 +209,9 @@ class App:
         register_secret(password)
         if check:
             try:
-                run_async(self.check_account(acc, password))
+                # the server that holds the mail decides; a sending server
+                # that is down must not keep a right password from being stored
+                run_async(self.check_account(acc, password, sending=False))
             except ImapCommandError as exc:
                 raise CliError("the server refused this password (%s); nothing "
                                "was changed" % exc) from exc
@@ -259,9 +261,10 @@ class App:
         register_secret(tokens.refresh)
         return tokens
 
-    async def check_account(self, cfg, password=None, tokens=None):
+    async def check_account(self, cfg, password=None, tokens=None, sending=True):
         """Connect and sign in with the given credentials, touching nothing.
-        Returns the server's capability list; raises on any failure."""
+        Returns the server's capability list; raises on any failure.
+        *sending*: also sign in to the SMTP server when the account has one."""
         register_secret(password)       # the wizard's, not stored yet
         if tokens is not None:
             register_secret(tokens.access)
@@ -275,9 +278,32 @@ class App:
                                                 cfg.oauth().mechanism)
             else:
                 await client.login(cfg.username, password)
-            return sorted(client.capabilities)
+            caps = sorted(client.capabilities)
         finally:
             await client.logout()
+        if sending and cfg.can_send:
+            # also the server for sending: a wrong one would otherwise show
+            # only when the first message does not leave
+            user = cfg.smtp_username or cfg.username
+            if cfg.auth == "oauth2":
+                sender = SmtpSender(
+                    cfg.smtp_host, cfg.smtp_port, security=cfg.smtp_security,
+                    username=user, ssl_context=self._ssl_context(cfg),
+                    token_provider=lambda force=False: tokens.access,
+                    oauth_mechanism=cfg.oauth().mechanism)
+            else:
+                sender = SmtpSender(
+                    cfg.smtp_host, cfg.smtp_port, security=cfg.smtp_security,
+                    username=user, password=password,
+                    allow_insecure=cfg.allow_insecure,
+                    ssl_context=self._ssl_context(cfg))
+            try:
+                await sender.check()
+            except SmtpError as exc:
+                raise CliError(
+                    "reading mail works, sending does not: the SMTP server %s "
+                    "(port %d) said: %s" % (cfg.smtp_host, cfg.smtp_port, exc)) from exc
+        return caps
 
     def _save_oauth(self, cfg, tokens, client_secret):
         self.secrets.set("oauth:" + cfg.name, tokens.dumps())

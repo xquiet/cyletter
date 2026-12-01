@@ -24,7 +24,7 @@ from .config import (LOG_LEVELS, MAX_SEND_DELAY, MAX_SYNC_EVERY, SYNC_AFTER_CHAN
                      load_accounts, load_preferences, save_preferences)
 from .logsetup import register_secret, run_async, wire_trace
 from espedy.core.sync.actions import ActionError
-from .viewmodel import SLOT, EventGuard, MailViewModel, SyncRunner
+from .viewmodel import SLOT, EventGuard, MailViewModel, SyncRunner, _human
 
 _log = logging.getLogger(__name__)
 
@@ -58,6 +58,7 @@ class MainWindow:
         self._quick_fn = None           # default: App.sync(quick=True)
         self._older_fn = older_fn or self._default_older
         self.auto_sync = auto_sync
+        self.search_text = None         # set while the list shows a search
         self.sync_requested = False
         self.sync_full = False          # the requested sync is a full one
         self._sync_prefs = None         # (sync_after_change, sync_every), cached
@@ -120,6 +121,12 @@ class MainWindow:
         self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
         self.mi_read = bar.addItem(msg_menu, "Mark as &read", icon_name="mail-mark-read")
         self.mi_flag = bar.addItem(msg_menu, "&Flag / unflag", icon_name="mail-mark-important")
+        # also here, not only on right-click: reachable from the keyboard
+        # and with a python-manatools that has no context menus
+        self.mi_search = bar.addItem(msg_menu, "&Search all mail...",
+                                     icon_name="edit-find")
+        self.mi_move = bar.addItem(msg_menu, "&Move to...", icon_name="go-jump")
+        self.mi_copy = bar.addItem(msg_menu, "&Copy to...", icon_name="edit-copy")
         self.mi_delete = bar.addItem(msg_menu, "&Delete", icon_name="edit-delete")
         new_menu = bar.addMenu("&Compose")
         self.mi_new = bar.addItem(new_menu, "&New message", icon_name="mail-message-new")
@@ -164,10 +171,14 @@ class MainWindow:
 
         bottom = f.createVBox(right)
         opts = f.createHBox(bottom)
-        self.chk_plain = f.createCheckBox(opts, "Plain text", False)
+        self.chk_plain = f.createCheckBox(opts, "Plain &text", False)
         self.chk_plain.setNotify(True)
         self.btn_remote = f.createPushButton(opts, "Load &remote content")
         self.btn_remote.setEnabled(False)
+        self.btn_remote_sender = f.createPushButton(opts, "Always for this &sender")
+        self.btn_remote_sender.setEnabled(False)
+        # says why pictures are missing; the enabled button alone does not
+        self.lbl_remote = f.createLabel(opts, "")
         f.createHStretch(opts)
         att_row = f.createHBox(bottom)
         self.cmb_att = f.createComboBox(att_row, "Attachments")
@@ -219,12 +230,38 @@ class MainWindow:
         for root in self.vm.folder_tree():
             self.tree.addItem(add(root, None))
 
+    def show_search(self, text, keep_message=None):
+        """Message > Search all mail: the list shows what matches *text* in
+        every folder of the profile until a folder is picked again."""
+        rows, truncated = self.vm.search(text)
+        self.current_folder, self._shown, self.search_text = None, None, text
+        self._fill_list(rows, keep_message)
+        self.btn_older.setEnabled(False)
+        self.set_status("%d message(s) found for %s%s; pick a folder to leave "
+                        "the search" % (len(rows), text, " (more match: add "
+                                        "a word)" if truncated else ""))
+        if keep_message is None or keep_message not in self._row_ids:
+            self.clear_reader()
+
     def show_folder(self, folder_id, keep_message=None, quiet=False):
         """Fill the list; *quiet* leaves the status line alone."""
-        from manatools.aui.yui_common import YTableItem
         self.current_folder = folder_id
+        self.search_text = None
         self._shown = (folder_id, self.vm.list_signature(folder_id))
         rows, truncated = self.vm.messages(folder_id)
+        self._fill_list(rows, keep_message)
+        older = self.vm.has_older(folder_id) and not self.runner.running
+        self.btn_older.setEnabled(older)
+        if not quiet:
+            self.set_status("%d message(s)%s%s" % (
+                len(rows), " (the newest %d; Message > Search all mail finds "
+                "older ones)" % len(rows) if truncated else "",
+                "; older ones still on the server" if older else ""))
+        if keep_message is None:
+            self.clear_reader()
+
+    def _fill_list(self, rows, keep_message=None):
+        from manatools.aui.yui_common import YTableItem
         self.table.deleteAllItems()
         items = []
         for r in rows:
@@ -241,14 +278,6 @@ class MainWindow:
                 if item.data() == keep_message:
                     self.table.selectItem(item)
                     break
-        older = self.vm.has_older(folder_id) and not self.runner.running
-        self.btn_older.setEnabled(older)
-        if not quiet:
-            self.set_status("%d message(s)%s%s" % (
-                len(rows), " (latest %d shown)" % len(rows) if truncated else "",
-                "; older ones still on the server" if older else ""))
-        if keep_message is None:
-            self.clear_reader()
 
     def clear_reader(self):
         self.current_message = None
@@ -256,19 +285,31 @@ class MainWindow:
         self.head_view.setHtml("")
         self.view.setAllowRemote(False)
         self.view.setHtml("")
-        self.btn_remote.setEnabled(False)
+        self._remote_state(False)
         self._fill_attachments(None)
 
     def show_message(self, message_id):
         r = self.vm.open_message(message_id, mark_read=True)
         self.current_message = message_id
         self.current_rendered = r
-        self.view.setAllowRemote(False)
+        # remote content stays blocked unless the user said "always" for
+        # this sender
+        self.view.setAllowRemote(self.vm.remote_allowed(r))
         self.view.setCidResolver(lambda cid: r.cids.get(cid))
         self.head_view.setHtml(self.vm.headers_html(r))
         self.view.setHtml(self.vm.body_for_view(r))
-        self.btn_remote.setEnabled(bool(self.view.remoteContentBlocked()))
+        self._remote_state(bool(self.view.remoteContentBlocked()))
         self._fill_attachments(r)
+
+    REMOTE_BLOCKED = "Remote pictures were blocked to protect your privacy."
+
+    def _remote_state(self, blocked):
+        """Show whether the message on screen had remote content blocked."""
+        self.btn_remote.setEnabled(blocked)
+        self.btn_remote_sender.setEnabled(
+            blocked and self.current_rendered is not None
+            and bool(self.vm.sender_address(self.current_rendered)))
+        self.lbl_remote.setText(self.REMOTE_BLOCKED if blocked else "")
 
     def _fill_attachments(self, rendered):
         from manatools.aui.yui_common import YItem
@@ -393,6 +434,11 @@ class MainWindow:
         except OSError as exc:
             self.set_status("manual not found: %s" % exc)
             return
+        self._html_dialog(html)
+
+    def _html_dialog(self, html):
+        """A scrolling, sanitising HTML view in a popup with a Close button;
+        links go through open_link."""
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
@@ -405,6 +451,7 @@ class MainWindow:
         row = f.createHBox(box)
         f.createHStretch(row)
         b_close = f.createPushButton(row, "C&lose")
+        b_close.setDefault(True)
         while True:
             ev = dlg.waitForEvent()
             if ev.eventType() == yui.YEventType.CancelEvent:
@@ -416,6 +463,15 @@ class MainWindow:
             if ev.widget() == view:
                 self.open_link(view.lastActivatedUrl())
         dlg.destroy()
+
+    def show_sync_report(self):
+        """File > Sync report: the whole last run in a view that scrolls,
+        with the problems first (a popup of labels cut them off)."""
+        if not self.sync_log:
+            self.set_status("no sync has run yet")
+            return
+        self._html_dialog(self.vm.report_html(
+            self.sync_log, logsetup.problems(self.sync_log)))
 
     def show_credits(self):
         self._popup(about.credits_text(), "&Close", cancel=None)
@@ -441,7 +497,7 @@ class MainWindow:
 
     SIGN_IN_LABELS = (("Password", "password"), ("Google (OAuth2)", "google"),
                       ("Microsoft (OAuth2)", "microsoft"))
-    SECURITY_LABELS = ("tls", "starttls")
+    SECURITY_LABELS = (("SSL/TLS", "tls"), ("STARTTLS", "starttls"))
 
     def act_add_account(self):
         """One screen: address, how to sign in, servers. Tests before saving."""
@@ -884,26 +940,32 @@ class MainWindow:
                        for lbl, val in self.SIGN_IN_LABELS])
         password = f.createInputField(box, "Password", password_mode=True)
         password.setValue(form.password)
-        client_id = f.createInputField(box, "OAuth client id (Google/Microsoft)")
+        username = f.createInputField(box, "User name (only if it is not the "
+                                           "address)")
+        username.setValue(form.username)
+        client_id = f.createInputField(box, "OAuth client id (Google/Microsoft "
+                                            "only)")
         client_id.setValue(form.oauth_client_id)
-        client_secret = f.createInputField(box, "OAuth client secret (if any)",
+        client_secret = f.createInputField(box, "OAuth client secret (Google/"
+                                                "Microsoft, if any)",
                                            password_mode=True)
         client_secret.setValue(form.oauth_client_secret)
         imap_host = f.createInputField(box, "IMAP server")
         imap_host.setValue(form.imap_host)
         imap_port = f.createIntField(box, "IMAP port", 1, 65535, form.imap_port)
         imap_sec = f.createComboBox(box, "IMAP security")
-        imap_sec.addItems([YItem(x, selected=(x == form.imap_security))
-                           for x in self.SECURITY_LABELS])
+        imap_sec.addItems([YItem(lbl, selected=(val == form.imap_security))
+                           for lbl, val in self.SECURITY_LABELS])
         smtp_host = f.createInputField(box, "SMTP server")
         smtp_host.setValue(form.smtp_host)
         smtp_port = f.createIntField(box, "SMTP port", 1, 65535, form.smtp_port)
         smtp_sec = f.createComboBox(box, "SMTP security")
-        smtp_sec.addItems([YItem(x, selected=(x == form.smtp_security))
-                           for x in self.SECURITY_LABELS])
+        smtp_sec.addItems([YItem(lbl, selected=(val == form.smtp_security))
+                           for lbl, val in self.SECURITY_LABELS])
         err = f.createLabel(box, safe_label(error, 300) if error else "")
         row = f.createHBox(box)
-        b_detect = f.createPushButton(row, "&Detect servers")
+        # "guess": nothing is looked up, the names come from the address
+        b_detect = f.createPushButton(row, "&Guess servers")
         f.createHStretch(row)
         b_add = f.createPushButton(row, "&Add")
         b_cancel = f.createPushButton(row, "&Cancel")
@@ -916,12 +978,13 @@ class MainWindow:
             return accountsetup.AccountForm(
                 email=email.value().strip(), display_name=display.value().strip(),
                 sign_in=sel(sign, dict(self.SIGN_IN_LABELS)) or "password",
-                password=password.value(), oauth_client_id=client_id.value().strip(),
+                password=password.value(), username=username.value().strip(),
+                oauth_client_id=client_id.value().strip(),
                 oauth_client_secret=client_secret.value(),
                 imap_host=imap_host.value().strip(), imap_port=imap_port.value(),
-                imap_security=sel(imap_sec, {x: x for x in self.SECURITY_LABELS}) or "tls",
+                imap_security=sel(imap_sec, dict(self.SECURITY_LABELS)) or "tls",
                 smtp_host=smtp_host.value().strip(), smtp_port=smtp_port.value(),
-                smtp_security=sel(smtp_sec, {x: x for x in self.SECURITY_LABELS})
+                smtp_security=sel(smtp_sec, dict(self.SECURITY_LABELS))
                 or "starttls")
 
         def show(g):
@@ -930,6 +993,9 @@ class MainWindow:
             imap_port.setValue(g.imap_port)
             smtp_host.setValue(g.smtp_host)
             smtp_port.setValue(g.smtp_port)
+            security = dict((v, l) for l, v in self.SECURITY_LABELS)
+            imap_sec.setValue(security[g.imap_security])
+            smtp_sec.setValue(security[g.smtp_security])
 
         result = None
         while True:
@@ -947,7 +1013,11 @@ class MainWindow:
                     err.setText("enter a valid e-mail address first")
                     continue
                 show(g)
-                err.setText("servers filled in; check them, then press Add")
+                err.setText(
+                    "Servers of %s filled in; press Add." % g.sign_in.capitalize()
+                    if g.sign_in != "password" else
+                    "Guessed from the address, not looked up: check the "
+                    "servers, then press Add.")
             elif w == b_add:
                 cur = read()
                 try:
@@ -1014,14 +1084,18 @@ class MainWindow:
         n = run_async(self._quiet_app([]).fetch_older(folder_id))
         return "%d older message(s) downloaded" % n
 
-    def _reported(self, fn):
+    def _reported(self, fn, keep=True):
         """Run *fn* (on the worker thread) and keep what it logged for
-        File > Sync report."""
+        File > Sync report. *keep* False (loading older mail) only adds the
+        problems of this run, so the report of the last sync is not lost."""
         with logsetup.capture() as lines:
             try:
                 return fn()
             finally:
-                self.sync_log = list(lines)
+                if keep:
+                    self.sync_log = list(lines)
+                else:
+                    self.sync_log = self.sync_log + logsetup.problems(list(lines))
 
     def open_log_folder(self):
         where = logsetup.log_file()
@@ -1036,7 +1110,8 @@ class MainWindow:
         fid = self.current_folder
         if fid is None or not self.vm.has_older(fid):
             return
-        if not self.runner.start(lambda: self._reported(lambda: self._older_fn(fid)),
+        if not self.runner.start(lambda: self._reported(lambda: self._older_fn(fid),
+                                                        keep=False),
                                  status="downloading older messages..."):
             self.set_status("a sync is running; try again when it finishes")
             return
@@ -1050,8 +1125,11 @@ class MainWindow:
         if self.current_folder is not None:
             self.show_folder(self.current_folder,
                              keep_message=then or self.current_message)
-            if then is not None and then in self._row_ids:
-                self.show_message(then)
+        elif self.search_text is not None:
+            self.show_search(self.search_text,
+                             keep_message=then or self.current_message)
+        if then is not None and then in getattr(self, "_row_ids", []):
+            self.show_message(then)
         self.set_status("%s; %d change(s) waiting for sync" % (
             text, self.vm.pending_changes()))
         mode = self.sync_prefs()[0]
@@ -1119,6 +1197,55 @@ class MainWindow:
             return
         self.after_change("updated")
 
+    def move_or_copy(self, verb):
+        """Message > Move to... / Copy to...: pick the folder in a popup."""
+        mid = self.current_message
+        if mid is None:
+            self.set_status("select a message first")
+            return
+        targets = self.vm.folder_targets(mid, verb)
+        if not targets:
+            self.set_status("there is no folder this message can be %s to"
+                            % ("moved" if verb == "move" else "copied"))
+            return
+        fid = self.choose_folder(
+            "Move the message to" if verb == "move" else "Copy the message to",
+            "&Move" if verb == "move" else "&Copy", targets)
+        if fid is not None:
+            self.act_on_message(verb, mid, fid)
+
+    def choose_folder(self, title, ok, targets):
+        """Popup with one of *targets* (``[(folder_id, label)]``, labels
+        already safe) to pick; returns the folder id or None."""
+        from manatools.aui.yui_common import YItem
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        combo = f.createComboBox(box, title)
+        # a combo shows text as it is: undo the doubling made for menus
+        labels = [label.replace("&&", "&") for _fid, label in targets]
+        combo.addItems([YItem(label) for label in labels])
+        row = f.createHBox(box)
+        b_ok = f.createPushButton(row, ok)
+        b_cancel = f.createPushButton(row, "&Cancel")
+        b_ok.setDefault(True)
+        chosen = None
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() != yui.YEventType.WidgetEvent:
+                continue
+            if ev.widget() == b_cancel:
+                break
+            if ev.widget() == b_ok:
+                item = combo.selectedItem()
+                if item is not None and item.label() in labels:
+                    chosen = targets[labels.index(item.label())][0]
+                break
+        dlg.destroy()
+        return chosen
+
     def _forget(self, mid):
         """*mid* left the folder on screen: empty the reader if it showed it."""
         if mid == self.current_message:
@@ -1173,11 +1300,13 @@ class MainWindow:
 
     # -- composing ---------------------------------------------------------
 
+    def sending_accounts(self):
+        return [a for a in self._accounts() if a.can_send]
+
     def sending_account(self):
         """Config of the account owning the current folder, else the first
         account that can send; None when nothing can send."""
-        accounts = [a for a in load_accounts(self.app.paths.config_file)
-                    if a.can_send]
+        accounts = self.sending_accounts()
         if not accounts:
             return None
         if self.current_folder is not None and \
@@ -1197,8 +1326,9 @@ class MainWindow:
             mid = self.current_message
         acc = self.sending_account()
         if acc is None:
-            self.set_status("no account can send: set email and smtp_host "
-                            "(espedy account add --email ... --smtp-host ...)")
+            self.set_status(
+                "no account can send yet: one needs your address and an SMTP "
+                "server (espedy account edit NAME --email ... --smtp-host ...)")
             return
         if kind != "new" and mid is None:
             self.set_status("select a message first")
@@ -1247,7 +1377,19 @@ class MainWindow:
         yui, f = self.yui, self.factory
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
-        f.createLabel(box, safe_label("From: %s" % draft.from_addr))
+        from manatools.aui.yui_common import YItem
+        # With more than one account that can send, the sender is chosen
+        # here; the account of the folder on screen is the one offered.
+        senders = [a for a in self.sending_accounts()]
+        from_labels = [safe_label("%s  (%s)" % (a.sender_address(), a.name), 120)
+                       for a in senders]
+        cmb_from = None
+        if len(senders) > 1 and any(a.name == account_name for a in senders):
+            cmb_from = f.createComboBox(box, "&From")
+            cmb_from.addItems([YItem(label, selected=(a.name == account_name))
+                               for a, label in zip(senders, from_labels)])
+        else:
+            f.createLabel(box, safe_label("From: %s" % draft.from_addr))
         to = f.createInputField(box, "To")
         to.setValue(", ".join(draft.to))
         cc = f.createInputField(box, "Cc")
@@ -1259,21 +1401,27 @@ class MainWindow:
         body = f.createMultiLineEdit(box, "Message")
         body.setValue(draft.body)
         body.setStretchable(yui.YUIDimension.YD_VERT, True)
-        def attached():
+        def attachment_names():
             # names come from the user's files or from a stored draft
-            return safe_label("Attachments: " + (", ".join(
-                a[0] for a in draft.attachments) or "none"), 300)
+            return [safe_label("%s (%s)" % (a[0], _human(len(a[1]))), 100)
+                    for a in draft.attachments]
+
+        def attached():
+            return safe_label("Attachments: " + (", ".join(attachment_names())
+                                                 or "none"), 300)
         attach_label = f.createLabel(box, attached())
         prefs = self.preferences()
         delay_row = f.createHBox(box)
         chk_delay = f.createCheckBox(delay_row, "&Hold before sending",
                                      prefs.delay_send)
-        delay_secs = f.createIntField(delay_row, "Seconds", 0, MAX_SEND_DELAY,
+        delay_secs = f.createIntField(delay_row, "Hold for (seconds)", 0, MAX_SEND_DELAY,
                                       prefs.send_delay)
         f.createHStretch(delay_row)
         error = f.createLabel(box, "")
         row = f.createHBox(box)
         b_attach = f.createPushButton(row, "&Attach...")
+        b_detach = f.createPushButton(row, "&Remove attachment...")
+        b_detach.setEnabled(bool(draft.attachments))
         f.createHStretch(row)
         b_draft = f.createPushButton(row, "Save &draft")
         b_send = f.createPushButton(row, "&Send")
@@ -1283,9 +1431,16 @@ class MainWindow:
             return [p.strip() for p in text.split(",") if p.strip()]
 
         def read_fields():
+            """Fill *draft* from the fields; returns the sending account's name."""
             draft.to, draft.cc, draft.bcc = (
                 split(to.value()), split(cc.value()), split(bcc.value()))
             draft.subject, draft.body = subject.value(), body.value()
+            item = cmb_from.selectedItem() if cmb_from is not None else None
+            if item is not None and item.label() in from_labels:
+                sender = senders[from_labels.index(item.label())]
+                draft.from_addr = sender.sender_address()
+                return sender.name
+            return account_name
 
         def typed():
             return (to.value(), cc.value(), bcc.value(), subject.value(),
@@ -1324,8 +1479,17 @@ class MainWindow:
                         error.setText("cannot read file: %s" % exc)
                         continue
                     attach_label.setText(attached())
+                    b_detach.setEnabled(True)
+            elif w == b_detach:
+                names = attachment_names()
+                which = 0 if len(names) == 1 else self.choose_folder(
+                    "Remove which attachment", "&Remove", list(enumerate(names)))
+                if which is not None and names:
+                    del draft.attachments[which]
+                    attach_label.setText(attached())
+                    b_detach.setEnabled(bool(draft.attachments))
             elif w == b_draft:
-                read_fields()
+                account_name = read_fields()
                 try:
                     self.vm.save_draft(draft, account_name)
                 except (ComposeError, ActionError) as exc:
@@ -1334,7 +1498,7 @@ class MainWindow:
                 queued = SAVED_DRAFT
                 break
             elif w == b_send:
-                read_fields()
+                account_name = read_fields()
                 delay = 0
                 if chk_delay.value() == yui.YCheckBoxState.YCheckBox_on:
                     delay = max(0, min(int(delay_secs.value()), MAX_SEND_DELAY))
@@ -1376,6 +1540,12 @@ class MainWindow:
                                  "(minutes, 0 = never)", 0, MAX_SYNC_EVERY,
                                  prefs.sync_every)
         f.createLabel(box, "File > Sync now always syncs everything.")
+        f.createLabel(box, "Remote content")
+        allowed = len(self.vm._remote_senders())
+        chk_forget = f.createCheckBox(
+            box, "&Forget the %d sender(s) whose remote content is always "
+                 "loaded" % allowed, False)
+        chk_forget.setEnabled(bool(allowed))
         f.createLabel(box, "Log")
         level = f.createComboBox(box, "Log &level")
         level.addItems([YItem(x, selected=(x == prefs.log_level)) for x in LOG_LEVELS])
@@ -1409,10 +1579,36 @@ class MainWindow:
                     error.setText(safe_label("cannot save: %s" % exc))
                     continue
                 logsetup.set_level(prefs.log_level)
+                if chk_forget.value() == yui.YCheckBoxState.YCheckBox_on:
+                    self.vm.forget_remote_senders()
                 self._sync_prefs = None             # read again
                 self.set_status("preferences saved")
                 break
         dlg.destroy()
+
+    def edit_outbox(self, outbox_id):
+        """Outbox > Edit: the waiting message goes back to the compose
+        window. Sent or saved from there, the old one leaves the outbox;
+        dropped, it waits again as before. KeyError when it is gone."""
+        names = {aid: name for aid, name, _k in self.vm.archive.accounts()}
+        row = self.vm._outbox_item(outbox_id)
+        cfg = next((a for a in self.sending_accounts()
+                    if a.name == names.get(row["account_id"])), None)
+        if cfg is None:
+            self.set_status("the account of this message cannot send any more")
+            return
+        draft, account_name, restore = self.vm.outbox_take(
+            outbox_id, cfg.sender_address())
+        outcome = None
+        try:
+            outcome = self._compose_dialog(draft, account_name)
+        finally:
+            if outcome is None:
+                self.vm.outbox_restore(outbox_id, restore)
+            else:
+                self.vm.outbox_cancel(outbox_id)
+        if outcome is not None and outcome != SAVED_DRAFT and not outcome:
+            self.request_sync(full=(self.sync_prefs()[0] == "all"))
 
     def outbox_dialog(self):
         """List mail not sent yet; release it at once or cancel it."""
@@ -1421,23 +1617,30 @@ class MainWindow:
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         header = yui.YTableHeader()
-        for col in ("State", "When", "To", "Subject"):
+        for col in ("State", "When / problem", "To", "Subject"):
             header.addColumn(col)
         table = f.createTable(box, header, False)
         table.setStretchable(yui.YUIDimension.YD_VERT, True)
         table.setStretchable(yui.YUIDimension.YD_HORIZ, True)
         row = f.createHBox(box)
-        b_now = f.createPushButton(row, "Send &now")
+        b_now = f.createPushButton(row, "Send &now / retry")
+        b_edit = f.createPushButton(row, "&Edit...")
         b_drop = f.createPushButton(row, "&Cancel sending")
         f.createHStretch(row)
         b_close = f.createPushButton(row, "C&lose")
 
+        last = []
+
         def fill():
+            rows = self.vm.outbox_rows()
+            if rows == last:            # nothing moved: no redraw, no flicker
+                return
+            last[:] = rows
             sel = table.selectedItem()
             keep = sel.data() if sel is not None else None
             table.deleteAllItems()
             items = []
-            for r in self.vm.outbox_rows():
+            for r in rows:
                 item = YTableItem("")
                 item.addCells(r.state, r.when, r.to, r.subject)
                 item.setData(r.outbox_id)
@@ -1463,11 +1666,13 @@ class MainWindow:
                 break
             sel = table.selectedItem()
             oid = sel.data() if sel is not None else None
-            if w in (b_now, b_drop) and oid is None:
+            if w in (b_now, b_drop, b_edit) and oid is None:
                 continue
             try:
                 if w == b_now:
                     self.vm.outbox_send_now(oid)
+                elif w == b_edit:
+                    self.edit_outbox(oid)
                 elif w == b_drop and self._popup(
                         "Discard this message? It will not be sent.", "&Discard"):
                     self.vm.outbox_cancel(oid)
@@ -1534,7 +1739,11 @@ class MainWindow:
             self.schedule_send()
             self.reload_tree()
             fid = self.current_folder
-            if fid is None:                     # first sync: open the inbox
+            if self.search_text is not None:    # a search stays on screen
+                self.show_search(self.search_text,
+                                 keep_message=self.current_message)
+                fid = None
+            elif fid is None:                   # first sync: open the inbox
                 fid = self.vm.default_folder()
             if fid in self.tree_items:
                 self.tree.selectItem(self.tree_items[fid])
@@ -1554,6 +1763,8 @@ class MainWindow:
         if now - self._live_at < LIVE_REFRESH:
             return
         self._live_at = now
+        if self.search_text is not None:        # a search is on screen
+            return
         fid = self.current_folder
         first = fid is None
         if first:
@@ -1639,14 +1850,23 @@ class MainWindow:
             elif item is self.mi_logdir:
                 self.open_log_folder()
             elif item is self.mi_report:
-                text = "\n".join(self.sync_log[-25:]) or "No sync has run yet."
-                self._popup(text, "&Close", cancel=None)
+                self.show_sync_report()
             elif item is self.mi_unread:
                 self.act_on_message("unread")
             elif item is self.mi_read:
                 self.act_on_message("read")
             elif item is self.mi_flag:
                 self.act_on_message("flag")
+            elif item is self.mi_search:
+                text = self._popup("Search all mail\nWords in the subject, the "
+                                   "sender, the recipients or the text.",
+                                   "&Search", label="Search for")
+                if text and text.strip():
+                    self.show_search(text.strip())
+            elif item is self.mi_move:
+                self.move_or_copy("move")
+            elif item is self.mi_copy:
+                self.move_or_copy("copy")
             elif item is self.mi_delete:
                 self.act_on_message("delete")
             elif item is self.mi_new:
@@ -1693,7 +1913,14 @@ class MainWindow:
                 self.open_attachment()
             elif w == self.btn_remote:
                 self.view.setAllowRemote(True)
-                self.btn_remote.setEnabled(False)
+                self._remote_state(False)
+            elif w == self.btn_remote_sender and self.current_rendered is not None:
+                addr = self.vm.allow_remote_sender(self.current_rendered)
+                if addr:
+                    self.view.setAllowRemote(True)
+                    self._remote_state(False)
+                    self.set_status("remote content is now always loaded for %s "
+                                    "(File > Preferences can forget it)" % addr)
             elif w == self.view:
                 self.open_link(self.view.lastActivatedUrl())
         return True

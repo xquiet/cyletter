@@ -306,3 +306,22 @@ def test_server_without_auth_is_a_permanent_failure(tmp_path, monkeypatch):
         assert srv.messages == []
         await srv.stop()
     run(main())
+
+
+def test_check_signs_in_and_sends_nothing(tmp_path):
+    """The account form tries the sending server before it saves."""
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        srv = await FakeSmtpServer(tls=s_ctx).start()
+
+        def sender(password):
+            return SmtpSender("127.0.0.1", srv.port, security="tls", username="ada",
+                              password=password, ssl_context=c_ctx)
+        await sender("secret").check()
+        with pytest.raises(SmtpPermanent):
+            await sender("typo").check()
+        assert srv.messages == []
+        with pytest.raises(SmtpTemporary):
+            await SmtpSender("127.0.0.1", 1, security="starttls", timeout=2).check()
+        await srv.stop()
+    run(main())
