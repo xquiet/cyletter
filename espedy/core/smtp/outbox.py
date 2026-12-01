@@ -49,6 +49,12 @@ async def send_outbox(archive, account_id, sender, now=None) -> OutboxResult:
                      describe_wait(item["send_after"] - now))
             result.held.append((item["id"], item["send_after"]))
             continue
+        # The list is a snapshot and the user may have cancelled this one
+        # from another connection while an earlier message was on the wire.
+        if not any(i["id"] == item["id"] for i in
+                   archive.outbox_items(account_id, state="queued")):
+            log.info("outbox %d: cancelled meanwhile, not sent", item["id"])
+            continue
         raw = archive.outbox_raw(item["id"])
         log.info("outbox %d: sending, %d recipient(s), %d bytes", item["id"],
                  len(item["rcpts"]), len(raw))

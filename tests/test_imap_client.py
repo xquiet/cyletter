@@ -212,3 +212,69 @@ async def test_unknown_mailbox_error(srv, mk):
     with pytest.raises(ImapCommandError):
         await c.select("Nope")
     await c.close()
+
+
+class _Wire:
+    """A writer that keeps what the client sends."""
+    def __init__(self):
+        self.sent = b""
+
+    def write(self, data):
+        self.sent += data
+
+    async def drain(self):
+        pass
+
+
+def _sent(caps, name, *args):
+    async def main():
+        c = ImapClient("h", 1, security="none", allow_insecure=True)
+        c.capabilities = set(caps)
+        c._writer = _Wire()
+
+        async def stop(*a, **kw):
+            raise EOFError
+        c._finish = stop
+        with pytest.raises(EOFError):
+            await c._command(name, *args)
+        return c._writer.sent
+    return run(main())
+
+
+def test_argument_after_a_literal_is_separated_by_a_space():
+    from espedy.core.imap.client import _arg, _mailbox
+
+    def sent(*command):
+        return _sent({"LITERAL+"}, *command).split(b" ", 1)[1]    # no tag
+    assert sent("LOGIN", _arg("j\u00fcrgen"), _arg("secret")) == \
+        b'LOGIN {7+}\r\nj\xc3\xbcrgen "secret"\r\n'
+    listed = b"B\xc3\xbcro".decode("latin-1")
+    assert sent("SELECT", _mailbox(listed, True), "(CONDSTORE)") == \
+        b"SELECT {5+}\r\nB\xc3\xbcro (CONDSTORE)\r\n"
+    assert sent("APPEND", '"INBOX"', b"abc") == b'APPEND "INBOX" {3+}\r\nabc\r\n'
+
+
+def test_listed_raw_8bit_name_goes_back_byte_for_byte():
+    """A server that lists raw UTF-8 names (read as latin-1) must get the
+    same bytes in SELECT, not the name encoded a second time."""
+    from espedy.core.imap.client import _mailbox
+    listed = b"Entw\xc3\xbcrfe".decode("latin-1")
+    assert _mailbox(listed, True) == b"Entw\xc3\xbcrfe"
+    assert _mailbox("INBOX", True) == '"INBOX"'
+    assert _mailbox("Entw\u00fcrfe", False) == '"Entw&APw-rfe"'
+
+
+def test_logout_closes_even_when_the_server_stalls():
+    async def main():
+        c = ImapClient("h", 1, security="none", allow_insecure=True)
+        closed = []
+
+        async def stalled(*a, **kw):
+            raise TimeoutError("no answer")
+
+        async def close():
+            closed.append(True)
+        c.command, c.close = stalled, close
+        await c.logout()                    # must not raise
+        assert closed == [True]
+    run(main())

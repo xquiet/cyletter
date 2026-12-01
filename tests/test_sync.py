@@ -358,3 +358,93 @@ async def test_interrupted_fetch_older_fills_the_gap_first(srv, arch, acc, conne
     again = (await sync_account(arch, acc, c, window=2))["INBOX"]
     assert again.added == 0 and arch.folder_floor(fid) == 4
     await c.close()
+
+
+@scenario
+async def test_interrupted_fetch_older_all_keeps_a_floor(srv, arch, acc, connect):
+    """Asking for everything must not clear the floor before it arrived."""
+    for n in range(1, 11):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, window=2)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    drop_link_on_body_fetch(c, 2)
+    with pytest.raises(ConnectionError):
+        await fetch_older(arch, fid, c, "INBOX", count=None, batch=2)
+    assert sorted(arch.local_messages(fid)) == [7, 8, 9, 10]
+    assert arch.folder_floor(fid) == 1          # older mail is still missing
+    await c.close()
+    c = await connect()
+    # a full listing fills the hole in the sync itself, QRESYNC leaves it
+    # to fetch_older; either way nothing stays missing
+    again = (await sync_account(arch, acc, c, window=2))["INBOX"]
+    res = await fetch_older(arch, fid, c, "INBOX", count=None)
+    assert again.added + res.added == 6 and arch.folder_floor(fid) is None
+    assert sorted(arch.local_messages(fid)) == list(range(1, 11))
+    assert (await fetch_older(arch, fid, c, "INBOX")).added == 0
+    await c.close()
+
+
+@scenario
+async def test_refused_folder_does_not_stop_the_others(srv, arch, acc, connect):
+    for box in ("AAA", "ZZZ"):
+        srv.box(box)
+        srv.deliver(box, mail(1))
+    srv.deliver("INBOX", mail(2))
+    c = await connect()
+    real = c.select
+
+    async def select(mailbox, **kw):
+        if mailbox == "AAA":
+            from espedy.core.imap import ImapCommandError
+            raise ImapCommandError("NO", "permission denied")
+        return await real(mailbox, **kw)
+    c.select = select
+    report = await sync_account(arch, acc, c)
+    assert report["AAA"].skipped and "permission denied" in report["AAA"].error
+    assert report["ZZZ"].added == 1 and report["INBOX"].added == 1
+    assert arch.folder_sync_state(arch.folder_by_remote(acc, "AAA")) == (None, None)
+    c.select = real                         # allowed again: synced like new
+    assert (await sync_account(arch, acc, c))["AAA"].added == 1
+    await c.close()
+
+
+@scenario
+async def test_lost_link_still_stops_the_account(srv, arch, acc, connect):
+    srv.box("AAA")
+    c = await connect()
+
+    async def select(mailbox, **kw):
+        raise ConnectionError("link dropped")
+    c.select = select
+    with pytest.raises(ConnectionError):
+        await sync_account(arch, acc, c)
+    await c.close()
+
+
+@scenario
+async def test_special_use_follows_the_server(srv, arch, acc, connect):
+    """A folder that becomes the Trash later is used as Trash."""
+    srv.box("Bin")
+    c = await connect()
+    await sync_account(arch, acc, c)
+    fid = arch.folder_by_remote(acc, "Bin")
+    assert arch.special_folder(acc, "trash") is None
+    srv.attrs["Bin"] = "\\HasNoChildren \\Trash"
+    await sync_account(arch, acc, c)
+    assert arch.special_folder(acc, "trash") == fid
+    del srv.attrs["Bin"]
+    await sync_account(arch, acc, c)
+    assert arch.special_folder(acc, "trash") is None
+    await c.close()
+
+
+def test_malformed_numbers_are_protocol_errors():
+    from espedy.core.imap import ProtocolError
+    from espedy.core.sync import engine
+    assert engine._modseq({"MODSEQ": ["12"]}) == 12 and engine._modseq({}) is None
+    for bad in (["abc"], [None], [["1"]]):
+        with pytest.raises(ProtocolError):
+            engine._modseq({"MODSEQ": bad})
+    with pytest.raises(ProtocolError):
+        engine._number(None, "UID")             # a QRESYNC FETCH without UID

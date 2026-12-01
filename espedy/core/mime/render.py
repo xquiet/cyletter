@@ -50,11 +50,51 @@ class RenderedMessage:
 MAX_HEADER_CHARS = 4096
 
 
-def _hdr(msg, name):
+_ADDR_SPECIALS = set('()<>[]:;@\\,"')
+
+
+def _requoted(chunks) -> str:
+    """Text of an address header from its decoded RFC 2047 chunks, safe to
+    parse again.
+
+    An encoded word may hold a comma, a quote or an angle bracket ("Müller,
+    Hans"). Decoded bare, it would split the name into two addresses for
+    whoever parses the header text later (a reply), and could show an address
+    that is not the real one. Such a word becomes a quoted string, or is
+    escaped when it already stands inside one.
+    """
+    out, in_quotes, word = [], False, ""
+
+    def flush():
+        nonlocal word
+        if in_quotes or _ADDR_SPECIALS & set(word):
+            word = word.replace("\\", "\\\\").replace('"', '\\"')
+            if not in_quotes:
+                word = '"%s"' % word
+        out.append(word)
+        word = ""
+    for chunk, charset in chunks:
+        if charset is not None:         # adjacent encoded words are one word
+            word += chunk.decode(charset, "replace")
+            continue
+        if word:
+            flush()
+        plain = chunk.decode("ascii", "replace") if isinstance(chunk, bytes) \
+            else chunk
+        if plain.replace('\\"', "").count('"') % 2:
+            in_quotes = not in_quotes
+        out.append(plain)
+    if word:
+        flush()
+    return "".join(out)
+
+
+def _hdr(msg, name, addresses=False):
     """Header text decoded cheaply (compat32 strings); capped in length.
 
     Structured header parsing (policy.default) is quadratic on address-list
-    bombs, so display headers never go through it.
+    bombs, so display headers never go through it. *addresses*: the header
+    is an address list, see `_requoted`.
     """
     try:
         v = msg.get(name)
@@ -63,7 +103,8 @@ def _hdr(msg, name):
         text = " ".join(str(v).split())
         if "=?" in text:
             try:
-                text = str(make_header(decode_header(text[:MAX_HEADER_CHARS * 4])))
+                chunks = decode_header(text[:MAX_HEADER_CHARS * 4])
+                text = _requoted(chunks) if addresses else str(make_header(chunks))
             except Exception:
                 pass
         return text[:MAX_HEADER_CHARS]
@@ -115,8 +156,8 @@ def render_message(raw: bytes) -> RenderedMessage:
         if msg is None:
             return RenderedMessage(text=note, html=text_to_html(note))
         hv = BytesHeaderParser(policy=_policy.compat32).parsebytes(raw)
-        out = RenderedMessage(subject=_hdr(hv, "Subject"), sender=_hdr(hv, "From"),
-                              to=_hdr(hv, "To"), cc=_hdr(hv, "Cc"),
+        out = RenderedMessage(subject=_hdr(hv, "Subject"), sender=_hdr(hv, "From", True),
+                              to=_hdr(hv, "To", True), cc=_hdr(hv, "Cc", True),
                               date=_hdr(hv, "Date"))
         out.text, out.html = note, text_to_html(note)
         return out
@@ -124,12 +165,12 @@ def render_message(raw: bytes) -> RenderedMessage:
         hv = BytesHeaderParser(policy=_policy.compat32).parsebytes(raw)
     except Exception:
         hv = msg
-    out = RenderedMessage(subject=_hdr(hv, "Subject"), sender=_hdr(hv, "From"),
-                          to=_hdr(hv, "To"), cc=_hdr(hv, "Cc"),
+    out = RenderedMessage(subject=_hdr(hv, "Subject"), sender=_hdr(hv, "From", True),
+                          to=_hdr(hv, "To", True), cc=_hdr(hv, "Cc", True),
                           date=_hdr(hv, "Date"),
                           message_id=_hdr(hv, "Message-ID").strip(),
                           references=" ".join(_hdr(hv, "References").split()),
-                          reply_to=_hdr(hv, "Reply-To"), bcc=_hdr(hv, "Bcc"),
+                          reply_to=_hdr(hv, "Reply-To", True), bcc=_hdr(hv, "Bcc", True),
                           in_reply_to=_hdr(hv, "In-Reply-To").strip())
     plain = html = None
     try:

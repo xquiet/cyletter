@@ -260,3 +260,49 @@ def test_describe_wait():
     from espedy.core.smtp import describe_wait
     assert [describe_wait(s) for s in (-5, 0, 59, 60, 61, 3600, 3661)] == \
         ["0 s", "0 s", "59 s", "1 min", "2 min", "1 h 0 min", "1 h 2 min"]
+
+
+def test_message_cancelled_during_the_run_is_skipped(tmp_path):
+    """The queue is read once; a row removed meanwhile must not stop the run."""
+    class Sender:
+        sent = 0
+
+        async def send(self, mail_from, rcpts, raw):
+            Sender.sent += 1
+            if Sender.sent == 1:            # the user cancels #2 from the GUI
+                with Archive.open(tmp_path / "a.espedy", "pw") as other:
+                    other.outbox_delete(ids[1])
+            return {}
+
+    async def main():
+        res = await send_outbox(arch, acc, Sender())
+        assert res.sent == 2 and Sender.sent == 2
+        assert arch.outbox_items(acc) == []
+    arch = Archive.create(tmp_path / "a.espedy", "pw")
+    acc = arch.add_account("home", "imap")
+    ids = [arch.queue_outgoing(acc, "me@x.org", ["a@x.org"], b"x", "s%d" % n)
+           for n in range(3)]
+    run(main())
+    arch.close()
+
+
+def test_server_without_auth_is_a_permanent_failure(tmp_path, monkeypatch):
+    """smtplib's own errors are OSErrors: one that is not about the link
+    must not hold the outbox as a temporary failure on every sync."""
+    import smtplib
+
+    def no_auth(self, *a, **kw):
+        raise smtplib.SMTPNotSupportedError("SMTP AUTH extension not supported")
+    monkeypatch.setattr(smtplib.SMTP, "login", no_auth)
+
+    async def main():
+        s_ctx, c_ctx = make_tls_contexts(tmp_path)
+        srv = await FakeSmtpServer(tls=s_ctx).start()
+        raw, frm, rcpts = msg()
+        sender = SmtpSender("127.0.0.1", srv.port, security="tls", username="ada",
+                            password="secret", ssl_context=c_ctx)
+        with pytest.raises(SmtpPermanent):
+            await sender.send(frm, rcpts, raw)
+        assert srv.messages == []
+        await srv.stop()
+    run(main())

@@ -133,3 +133,20 @@ def test_draft_may_be_unfinished_and_round_trips():
         build_draft(Draft(from_addr="me@x.org", subject="a\r\nBcc: x@y.org"))
     with pytest.raises(ComposeError):
         build_draft(Draft(from_addr="me@x.org", to=["not an address"]))
+
+
+def test_reply_to_a_name_with_a_comma():
+    """An encoded name holding a comma must stay one address."""
+    orig = render_message(
+        b"From: =?UTF-8?Q?M=C3=BCller=2C_Hans?= <hans@x.org>\r\n"
+        b"To: me@x.org, =?UTF-8?Q?Rossi=2C?= =?UTF-8?Q?_Anna?= <anna@x.org>\r\n"
+        b"Subject: hi\r\nMessage-ID: <1@x.org>\r\n\r\nbody\r\n")
+    assert orig.sender == '"M\u00fcller, Hans" <hans@x.org>'
+    d = make_reply(orig, "me@x.org", reply_all=True)
+    assert d.to == ['"M\u00fcller, Hans" <hans@x.org>']
+    assert d.cc == ['"Rossi, Anna" <anna@x.org>']     # readable, not =?utf-8?
+    raw, _, rcpts = build_message(d)
+    assert rcpts == ["hans@x.org", "anna@x.org"]
+    # and a draft saved with such a recipient can be edited and sent
+    edit = make_edit(render_message(build_draft(d)), "me@x.org")
+    assert build_message(edit)[2] == ["hans@x.org", "anna@x.org"]

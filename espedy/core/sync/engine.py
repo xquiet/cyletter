@@ -20,6 +20,9 @@ import logging
 import time
 from dataclasses import dataclass
 
+from espedy.core.imap import ImapCommandError, ProtocolError
+from espedy.core.textsafe import mask_addresses
+
 from .push import push_ops
 
 log = logging.getLogger(__name__)
@@ -41,6 +44,7 @@ class FolderResult:
     flags_changed: int = 0
     reset: bool = False
     skipped: bool = False
+    error: str = ""                 # why the server refused this folder
 
 
 def _flags(value) -> str:
@@ -49,7 +53,18 @@ def _flags(value) -> str:
 
 def _modseq(d):
     v = d.get("MODSEQ")
-    return int(v[0]) if isinstance(v, list) and v else None
+    if not (isinstance(v, list) and v):
+        return None
+    return _number(v[0], "MODSEQ")
+
+
+def _number(value, what) -> int:
+    """Server data used as a number; anything else is a ProtocolError, like
+    every malformed reply, and never another exception type."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ProtocolError("malformed %s in server response" % what) from None
 
 
 def _special_use(info):
@@ -65,8 +80,17 @@ def _ensure_folder(archive, account_id, info):
     """Map an IMAP folder to an archive folder, creating missing parents."""
     fid = archive.folder_by_remote(account_id, info.raw_name)
     if fid is not None:
+        # the role can change later (a folder made the Trash on the server)
+        special = _special_use(info)
+        if archive.folder_info(fid)["special_use"] != special:
+            log.info("%r: special use is now %s", info.name, special)
+            with archive.transaction():
+                archive._conn.execute(
+                    "UPDATE folder SET special_use = ? WHERE id = ?",
+                    (special, fid))
         return fid
-    parts = info.name.split(info.delimiter) if info.delimiter else [info.name]
+    delimiter = info.delimiter if isinstance(info.delimiter, str) else None
+    parts = info.name.split(delimiter) if delimiter else [info.name]
     parent = None
     for part in parts[:-1]:
         existing = archive.folder_child(account_id, parent, part)
@@ -109,9 +133,19 @@ async def sync_account(archive, account_id, client, *, batch=BATCH, only=None,
         if only is not None and info.name not in only:
             continue
         fid = _ensure_folder(archive, account_id, info)
-        results[info.name] = await sync_folder(
-            archive, fid, client, info.name, batch=batch, window=window,
-            raw_name=info.raw_name)
+        try:
+            results[info.name] = await sync_folder(
+                archive, fid, client, info.name, batch=batch, window=window,
+                raw_name=info.raw_name)
+        except ImapCommandError as exc:
+            # The server refused this one folder (no permission, gone since
+            # LIST): the others still sync. Its state was not saved, so the
+            # next run tries it again. A lost link or a garbled reply is not
+            # caught here and stops the account.
+            log.warning("%r: skipped, the server refused: %s", info.name,
+                        mask_addresses(exc))
+            results[info.name] = FolderResult(info.name, skipped=True,
+                                              error=str(exc))
     log.info("account %d: sync finished, %d folder(s) in %.1f s", account_id,
              len(results), time.monotonic() - started)
     return results
@@ -166,7 +200,7 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         archive.delete_by_uids(folder_id, gone)
         res.removed += len(gone)
         for d in sel.changed:
-            uid = int(d["UID"])
+            uid = _number(d.get("UID"), "UID")
             if uid in local:
                 res.flags_changed += _apply_flags(archive, folder_id, uid, d, local)
             else:
@@ -255,12 +289,19 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
     older = sorted((u for u in await client.uid_search("ALL")
                     if u < top and u not in local), reverse=True)
     todo = older if count is None else older[:count]
-    # never above the old floor: local mail must stay at or above it
-    new_floor = min(todo[-1], floor) if todo and len(todo) < len(older) else None
-    archive.set_folder_floor(folder_id, new_floor)
+    # Lowered before downloading, to the lowest UID wanted and never above
+    # the old floor: local mail must stay at or above it. It is cleared only
+    # after the last message arrived, so an interrupted run still shows that
+    # older mail is missing and the next call fills the hole.
+    new_floor = min(todo[-1], floor) if todo else floor
+    if new_floor != floor:
+        archive.set_folder_floor(folder_id, new_floor)
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
     res.added = await _download(archive, folder_id, client, todo, batch,
                                 track_modseq)
+    if len(todo) == len(older):         # nothing older left on the server
+        new_floor = None
+        archive.set_folder_floor(folder_id, None)
     log.info("%r: older mail, %s requested, %d downloaded, fetch floor %s -> %s",
              name, "all" if count is None else count, res.added, floor, new_floor)
     return res

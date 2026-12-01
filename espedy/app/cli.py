@@ -18,7 +18,7 @@ from email.parser import BytesParser
 import espedy
 from espedy.core.oauth import OAuthError
 from espedy.core.imap import ImapClient, ImapCommandError, ImapError, utf7
-from espedy.core.textsafe import strip_controls
+from espedy.core.textsafe import mask_addresses, strip_controls
 from espedy.core.store import Archive, ArchiveError, WrongPassphrase, local
 from espedy.core.mime import (ComposeError, Draft, build_message, make_forward,
                               make_reply, render_message)
@@ -97,7 +97,10 @@ class App:
             if any(kind == "local" and name.casefold() == cfg.name.casefold()
                    for _aid, name, kind in arch.accounts()):
                 raise CliError("a local archive already has this name: %s" % cfg.name)
-            arch.add_account(cfg.name, "imap")
+            # an account removed from the config and added again keeps its
+            # row and its mail; a second row of that name would hide it
+            if arch.find_account(cfg.name) is None:
+                arch.add_account(cfg.name, "imap")
         if cfg.auth == "oauth2":
             self._save_oauth(cfg, tokens, client_secret)
         else:
@@ -199,9 +202,23 @@ class App:
             accounts = [a for a in accounts if a.name in names]
         if not accounts:
             raise CliError("no accounts configured")
+        # One account that cannot sync (server down, wrong password) does not
+        # keep the others from syncing; its error is raised when all are done.
+        first_error = None
         with self.open_archive() as arch:
-            for acc in accounts:
-                await self._sync_one(arch, acc)
+            for n, acc in enumerate(accounts):
+                try:
+                    await self._sync_one(arch, acc)
+                except Exception as exc:
+                    if first_error is None:
+                        first_error = exc
+                    if len(accounts) > 1:
+                        log.error("account %r: sync failed: %s: %s", acc.name,
+                                  type(exc).__name__, mask_addresses(exc))
+                        self.out("[%s] sync failed: %s" % (
+                            acc.name, strip_controls(str(exc))))
+        if first_error is not None:
+            raise first_error
 
     async def _sync_one(self, arch, acc):
         acc_id = arch.find_account(acc.name)
@@ -218,6 +235,9 @@ class App:
             for kind, reason in results.push.dropped:
                 self.out("  dropped %s change: %s" % (kind, reason))
         for name, r in sorted(results.items()):
+            if r.error:
+                self.out("  %-30s skipped: %s" % (name, r.error))
+                continue
             self.out("  %-30s +%d -%d ~%d%s" % (
                 name, r.added, r.removed, r.flags_changed,
                 "  (reset)" if r.reset else ""))
@@ -241,7 +261,12 @@ class App:
         """Download up to *count* (None: all) older messages of one folder;
         returns how many arrived."""
         with self.open_archive() as arch:
-            fid = self._resolve_folder(arch, str(ref))
+            # an int is a folder id (the GUI) and nothing else: as text it
+            # could also match a folder that happens to be named "7"
+            if isinstance(ref, int) and arch.folder_info(ref) is not None:
+                fid = ref
+            else:
+                fid = self._resolve_folder(arch, str(ref))
             info = arch.folder_info(fid)
             if info["kind"] != "imap" or not info["remote_name"]:
                 raise CliError("%s is a local folder" % ref)
@@ -564,6 +589,11 @@ class App:
                                        % (outbox_id, states[outbox_id]))
                     arch.outbox_update(outbox_id, send_after=time.time())
                 else:
+                    # never a "sent" row: SMTP took it, it only waits for its
+                    # Sent copy, and queueing it again would send it twice
+                    if states[outbox_id] != "failed":
+                        raise CliError("outbox #%d is %s, not failed"
+                                       % (outbox_id, states[outbox_id]))
                     arch.outbox_update(outbox_id, state="queued", error="",
                                        send_after=time.time())
             now = time.time()

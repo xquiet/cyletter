@@ -167,11 +167,16 @@ class ImapClient:
         return ProtocolError(message)
 
     async def logout(self):
+        # OSError covers a lost link and the timeout of a stalled server; the
+        # socket is closed whatever LOGOUT did, and the error that brought the
+        # caller here is not replaced by one from saying goodbye
         try:
             await self.command("LOGOUT")
-        except (ImapError, ConnectionError, asyncio.IncompleteReadError):
+        except (ImapError, OSError, asyncio.TimeoutError,
+                asyncio.IncompleteReadError):
             pass
-        await self.close()
+        finally:
+            await self.close()
 
     async def close(self):
         if self._writer is not None:
@@ -268,7 +273,9 @@ class ImapClient:
                 self._writer.write(arg)
                 line = ""
             else:
-                line = (line + " " + arg) if line else arg
+                # also after a literal, where the line restarts empty: the
+                # space separates this argument from the literal's last byte
+                line = line + " " + arg
         self._writer.write((line + "\r\n").encode("latin-1"))
         await self._writer.drain()
         if on_continuation is not None:
@@ -439,7 +446,6 @@ class ImapClient:
         Mailbox names are decoded text unless *encoded*: then *mailbox* is the
         name as the server sent it (FolderInfo.raw_name) and goes out as is.
         """
-        raw = _wire(mailbox, encoded)
         cmd = "EXAMINE" if readonly else "SELECT"
         extra = ""
         if "CONDSTORE" in self.capabilities and "CONDSTORE" not in self.enabled \
@@ -449,7 +455,8 @@ class ImapClient:
             if "QRESYNC" not in self.enabled:
                 raise ImapError("QRESYNC not enabled; call enable('QRESYNC')")
             extra = " (QRESYNC (%d %d))" % qresync
-        res = await self.command(cmd, quote(raw), *([extra.strip()] if extra else []))
+        res = await self.command(cmd, _mailbox(mailbox, encoded),
+                                 *([extra.strip()] if extra else []))
         sel = SelectResult(read_only=readonly)
         for r in res.untagged:
             if r.kind == "EXISTS":
@@ -528,12 +535,12 @@ class ImapClient:
             "UID STORE", "%s %s%s.SILENT (%s)" % (uids, mods, mode, " ".join(flags)))
 
     async def uid_copy(self, uids, mailbox, *, encoded=False):
-        return await self.command("UID COPY", uids, quote(_wire(mailbox, encoded)))
+        return await self.command("UID COPY", uids, _mailbox(mailbox, encoded))
 
     async def uid_move(self, uids, mailbox, *, encoded=False):
         if "MOVE" in self.capabilities:
             return await self.command("UID MOVE", uids,
-                                      quote(_wire(mailbox, encoded)))
+                                      _mailbox(mailbox, encoded))
         await self.uid_copy(uids, mailbox, encoded=encoded)
         await self.uid_store(uids, "+FLAGS", ["\\Deleted"])
         return await self.uid_expunge(uids)
@@ -541,7 +548,7 @@ class ImapClient:
     @_guard
     async def append(self, mailbox, raw: bytes, flags=(), internaldate=None, *,
                      encoded=False):
-        args = [quote(_wire(mailbox, encoded))]
+        args = [_mailbox(mailbox, encoded)]
         if flags:
             args.append("(%s)" % " ".join(flags))
         if internaldate:
@@ -605,6 +612,22 @@ class ImapClient:
 
 def _arg(s: str):
     q = quote(s)
+    return q
+
+
+def _mailbox(mailbox: str, encoded: bool):
+    """Mailbox argument: a quoted string, or bytes to send as a literal.
+
+    A name the server listed (*encoded*) was read as latin-1, one character
+    per byte, so it goes back as latin-1 too: the same bytes the server sent,
+    even when they are raw 8-bit and not modified UTF-7.
+    """
+    q = quote(_wire(mailbox, encoded))
+    if encoded and isinstance(q, bytes):
+        try:
+            return mailbox.encode("latin-1")
+        except UnicodeEncodeError:
+            pass                        # not a listed name after all
     return q
 
 

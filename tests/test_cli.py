@@ -268,6 +268,18 @@ def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
         assert run("outbox", secrets=secrets) == 0
         assert "failed" in lines[0]
         failed_id = lines[0].split()[0].lstrip("#")
+        # retry is for failed mail only: a row SMTP already took ("sent", it
+        # waits for its Sent copy) must never be queued again
+        from espedy.core.store import Archive
+        archive_file = next(home.rglob("*.espedy"))
+        with Archive.open(archive_file, "archive-pw") as arch:
+            arch.outbox_update(int(failed_id), state="sent")
+        assert run("outbox", "retry", failed_id, secrets=secrets) == 1
+        assert "not failed" in capsys.readouterr().err
+        with Archive.open(archive_file, "archive-pw") as arch:
+            assert arch.outbox_items()[0]["state"] == "sent"
+            arch.outbox_update(int(failed_id), state="failed")
+        assert run("outbox", "retry", failed_id, secrets=secrets) == 0
         assert run("outbox", "delete", failed_id, secrets=secrets) == 0
         assert run("outbox", "delete", "99", secrets=secrets) == 1
 
@@ -461,3 +473,55 @@ def test_keyring_unavailable_when_every_backend_fails():
     with pytest.raises(SecretError):
         store.set("archive", "pw")
     store.delete("archive")
+
+
+def test_one_failing_account_does_not_stop_the_others(env, monkeypatch, capsys):
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    for name in ("down", "up"):
+        assert run("account", "add", name, "--host", "127.0.0.1", "--user", name,
+                   "--port", "1", secrets=secrets) == 0
+    synced = []
+
+    async def sync_one(self, arch, acc):
+        if acc.name == "down":
+            raise ConnectionRefusedError("nobody home")
+        synced.append(acc.name)
+    monkeypatch.setattr(cli.App, "_sync_one", sync_one)
+    lines.clear()
+    assert run("sync", secrets=secrets) != 0        # the failure is still reported
+    assert synced == ["up"]
+    assert any("[down] sync failed" in l for l in lines)
+
+
+def test_account_added_again_keeps_its_archive_row(env):
+    run, lines, home = env
+    secrets = MemoryStore()
+    assert run("init", secrets=secrets) == 0
+    add = ("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+           "--port", "1")
+    assert run(*add, secrets=secrets) == 0
+    (home / "config.toml").write_text("")           # removed by hand
+    assert run(*add, secrets=secrets) == 0
+    from espedy.core.store import Archive
+    with Archive.open(next(home.rglob("*.espedy")), "archive-pw") as arch:
+        assert [n for _i, n, _k in arch.accounts()].count("home") == 1
+
+
+def test_fetch_older_takes_an_int_as_a_folder_id_only(env):
+    """The GUI passes a folder id; a folder named like that number in an
+    earlier account must not be picked instead."""
+    run, lines, home = env
+    assert run("init", secrets=MemoryStore()) == 0
+    app = cli.App(Paths.default(), MemoryStore(), out=lines.append)
+    with app.open_archive() as arch:
+        local = arch.add_account("first", "local")
+        server = arch.add_account("srv", "imap")
+        target = arch.add_folder(server, "INBOX", remote_name="INBOX")
+        arch.add_folder(local, str(target))     # its name is the other's id
+    # by id it is the server folder (nothing older there, so no connection);
+    # matched as a name it would be "... is a local folder"
+    assert asyncio.run(app.fetch_older(target)) == 0
+    with pytest.raises(cli.CliError, match="local folder"):
+        asyncio.run(app.fetch_older(str(target)))

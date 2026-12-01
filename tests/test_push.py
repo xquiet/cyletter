@@ -191,6 +191,106 @@ async def test_connection_loss_keeps_queue(srv, arch, acc, connect):
     await c.close()
 
 
+@scenario
+async def test_garbled_reply_keeps_queue(srv, arch, acc, connect):
+    """A reply that makes no sense says nothing about the op: only NO/BAD
+    drops it."""
+    from espedy.core.imap import ProtocolError
+    c = await seed(srv, arch, acc, connect)
+    for n in (0, 1):
+        _, mid = mid_of(arch, acc, "INBOX", n)
+        actions.mark_read(arch, mid)
+
+    async def garbled(*a, **kw):
+        raise ProtocolError("unexpected response")
+    c.uid_store = garbled
+    with pytest.raises(ProtocolError):
+        await push_ops(arch, acc, c)
+    assert len(arch.pending_ops(acc)) == 2
+    await c.close()
+    c = await connect()
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 2 and arch.pending_ops(acc) == []
+    assert server_flags(srv, "INBOX", 0) == ["\\Seen"] == server_flags(srv, "INBOX", 1)
+    await c.close()
+
+
+@scenario
+async def test_refused_move_comes_back_with_the_pull(srv, arch, acc, connect):
+    from espedy.core.imap import ImapCommandError
+    c = await seed(srv, arch, acc, connect, boxes=("Keep",), n=3)
+    fid, mid = mid_of(arch, acc, "INBOX", 0)
+    actions.move_message(arch, mid, arch.folder_by_remote(acc, "Keep"))
+    assert len(arch.local_messages(fid)) == 2
+
+    async def refuse(*a, **kw):
+        raise ImapCommandError("NO", "[TRYCREATE] no such mailbox")
+    c.uid_move = refuse
+    report = await sync_account(arch, acc, c)
+    assert report.push.done == 0 and len(report.push.dropped) == 1
+    assert arch.pending_ops(acc) == []
+    assert sorted(arch.local_messages(fid)) == [1, 2, 3]
+    assert arch.folder_sync_state(fid)[0] is not None
+    again = (await sync_account(arch, acc, c))["INBOX"]
+    assert again.added == 0 and sorted(arch.local_messages(fid)) == [1, 2, 3]
+    await c.close()
+
+
+@scenario
+async def test_refused_flag_change_is_undone_by_the_pull(srv, arch, acc, connect):
+    from espedy.core.imap import ImapCommandError
+    c = await seed(srv, arch, acc, connect)
+    fid, mid = mid_of(arch, acc, "INBOX", 0)
+    actions.mark_read(arch, mid)
+    assert "\\Seen" in arch.message_location(mid)[2]
+
+    async def refuse(*a, **kw):
+        raise ImapCommandError("NO", "read-only mailbox")
+    c.uid_store = refuse
+    report = await sync_account(arch, acc, c)
+    assert len(report.push.dropped) == 1 and report["INBOX"].flags_changed == 1
+    assert "\\Seen" not in (arch.message_location(mid)[2] or "")
+    await c.close()
+
+
+@pytest.mark.parametrize("hide,kind", [(("UIDPLUS",), "delete"),
+                                       (("UIDPLUS", "MOVE"), "move")])
+def test_no_uidplus_drops_the_op_before_sending(tmp_path, monkeypatch, hide, kind):
+    """Never COPY and STORE \\Deleted when the expunge cannot follow."""
+    from espedy.core.imap import ImapClient
+    from tests.fakeimap import FakeImapServer
+    monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
+
+    async def main():
+        srv = await FakeImapServer(hide=hide).start()
+        srv.box("Keep")
+        srv.deliver("INBOX", mail(1))
+        srv.deliver("INBOX", mail(2))
+        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        acc = arch.add_account("srv", "imap")
+        c = ImapClient("127.0.0.1", srv.port, security="none",
+                       allow_insecure=True, timeout=5)
+        await c.connect()
+        await c.login("ada", "secret")
+        await sync_account(arch, acc, c)
+        fid, mid = mid_of(arch, acc, "INBOX", 0)
+        if kind == "delete":
+            assert actions.delete_message(arch, mid) == "deleted"
+        else:
+            actions.move_message(arch, mid, arch.folder_by_remote(acc, "Keep"))
+        del srv.log[:]
+        report = await sync_account(arch, acc, c)
+        assert report.push.dropped == [(kind, "server lacks UIDPLUS")]
+        assert not any("UID STORE" in l or "UID COPY" in l for l in srv.log)
+        assert arch.pending_ops(acc) == []
+        assert len(srv.boxes["INBOX"].msgs) == 2 and not srv.boxes["Keep"].msgs
+        assert sorted(arch.local_messages(fid)) == [1, 2]
+        await c.close()
+        arch.close()
+        await srv.stop()
+    asyncio.run(asyncio.wait_for(main(), 20))
+
+
 def test_local_only_account_never_queues(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
     with Archive.create(tmp_path / "l.espedy", "pw") as a:

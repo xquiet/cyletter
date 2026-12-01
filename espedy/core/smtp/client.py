@@ -160,6 +160,12 @@ class SmtpSender:
                 OSError, ssl.SSLError) as exc:
             if isinstance(exc, ssl.SSLCertVerificationError):
                 raise SmtpPermanent("certificate rejected: %s" % exc) from exc
+            # smtplib's own errors are OSErrors too. One that is not about
+            # the link (no AUTH offered, SMTPUTF8 missing) will not go away
+            # by itself, and a temporary error would hold the whole outbox.
+            if isinstance(exc, smtplib.SMTPException) and not isinstance(
+                    exc, smtplib.SMTPServerDisconnected):
+                raise SmtpPermanent("not possible with this server: %s" % exc) from exc
             raise SmtpTemporary("connection problem: %s" % exc) from exc
         finally:
             if smtp is not None:

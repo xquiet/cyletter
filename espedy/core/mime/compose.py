@@ -144,6 +144,16 @@ def _quote(text):
     return "\n".join(("> " + line) if line else ">" for line in text.splitlines())
 
 
+def _shown(display, addr):
+    """An address as the user edits it: the name readable, not RFC 2047
+    encoded (build_message encodes), and quoted so it parses back whole."""
+    if not display:
+        return addr
+    if set(display) & set('()<>[]:;@\\,"'):
+        display = '"%s"' % display.replace("\\", "\\\\").replace('"', '\\"')
+    return "%s <%s>" % (display, addr)
+
+
 def make_reply(original, from_addr, *, reply_all=False, my_addresses=()):
     """Draft replying to *original* (a RenderedMessage)."""
     mine = {a.lower() for a in my_addresses} | {parseaddr(from_addr)[1].lower()}
@@ -153,7 +163,7 @@ def make_reply(original, from_addr, *, reply_all=False, my_addresses=()):
         seen = {a for _d, a in parse_addresses(to, "To")}
         for d, a in parse_addresses([original.to, original.cc], "Cc"):
             if a.lower() not in mine and a not in seen:
-                cc.append(formataddr((d, a)))
+                cc.append(_shown(d, a))
                 seen.add(a)
     refs = (original.references + " " + original.message_id).strip()
     body = "\n\nOn %s, %s wrote:\n%s\n" % (original.date, original.sender,
