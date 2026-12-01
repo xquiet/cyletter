@@ -444,17 +444,23 @@ class MailViewModel:
         return len(self.archive.pending_ops())
 
     def body_for_view(self, rendered: RenderedMessage) -> str:
-        """Header block plus body, as one document for the sanitising view.
+        """The mail body for the sanitising view, and nothing else.
 
-        Headers are escaped HTML inside the view, not a toolkit label: labels
-        may guess rich text from '<' and a hostile sender could restyle them.
+        The header block (`headers_html`) never shares a document with it:
+        the sanitizer keeps the mail's own CSS, and a style rule, an overlay
+        or a negative margin in the body could hide the real From and draw
+        a forged one in its place.
         """
         from espedy.core.mime.render import text_to_html
-        body = text_to_html(rendered.text) if self.plain_text else rendered.html
-        return self.headers_html(rendered) + body
+        return text_to_html(rendered.text) if self.plain_text else rendered.html
 
     @staticmethod
     def headers_html(rendered: RenderedMessage) -> str:
+        """Header block, a document of its own for a second sanitising view.
+
+        Headers are escaped HTML inside a view, not a toolkit label: labels
+        may guess rich text from '<' and a hostile sender could restyle them.
+        """
         rows = [("From", rendered.sender), ("To", rendered.to)]
         if rendered.cc:
             rows.append(("Cc", rendered.cc))
@@ -468,8 +474,7 @@ class MailViewModel:
             '<td>%s</td></tr>' % (_html.escape(k), _html.escape(strip_controls(v)))
             for k, v in rows)
         return ('<table style="font-family:sans-serif;font-size:90%%;'
-                'border-bottom:1px solid #ccc;width:100%%;margin-bottom:8px">%s</table>'
-                % cells)
+                'width:100%%">%s</table>' % cells)
 
     @staticmethod
     def headers_text(rendered: RenderedMessage) -> str:

@@ -47,6 +47,15 @@ def test_menu_label_keeps_ampersands_literal():
     ("//evil.example/x", False, "unsupported"),
     ("ftp://example.org/", False, "unsupported"),
     ("https:///nohost", False, "no host"),
+    # a browser reads "\" as "/" and opens evil.example, not bank.example
+    ("https://evil.example\\@bank.example/login", False, "backslash"),
+    ("https://evil.example\\.bank.example/", False, "backslash"),
+    ("https:\\\\evil.example/", False, "no host"),
+    ("https://example.org/a\\b?c=\\d", True, None),       # harmless in the path
+    # a browser decodes %2e to "." and opens another host than the one shown
+    ("https://bank.example%2eevil.example/", False, "not allowed"),
+    ("https://bank.example'x/", False, "not allowed"),
+    ("https://a_b.example.org./x", True, None),
     ("https://exa​mple.org/", True, "hidden"),
     ("java\tscript:alert(1)", False, "unsupported"),
     ("", False, "unsupported"),

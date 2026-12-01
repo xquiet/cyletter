@@ -24,6 +24,11 @@ class LinkInfo:
         return self.scheme in ("http", "https", "mailto") and bool(self.url)
 
 
+# What a host name may hold once it is ASCII. Anything else ("%2e", a space,
+# a quote) is read one way here and another way by a browser.
+_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9._-]*[a-z0-9.])?\Z")
+
+
 def _host_ascii(host: str):
     try:
         return host.encode("idna").decode("ascii")
@@ -49,6 +54,14 @@ def describe_link(url: str) -> LinkInfo:
         info.url = ""
         return info
     if info.scheme == "mailto":
+        return info
+    if "\\" in parts.netloc:
+        # Browsers read "\" as "/" in http(s) links, urlsplit does not: in
+        # https://evil.example\@bank.example/ this code sees bank.example and
+        # a browser opens evil.example. No honest link has one there.
+        info.warnings.append("the site name contains a backslash, which "
+                             "hides the site the link really opens")
+        info.url = ""
         return info
     host = parts.hostname or ""
     if "@" in parts.netloc:
@@ -77,7 +90,11 @@ def describe_link(url: str) -> LinkInfo:
         ipaddress.ip_address(info.host.strip("[]"))
         info.warnings.append("the link points to a bare IP address")
     except ValueError:
-        pass
+        if not _HOST_RE.match(info.host):
+            info.warnings.append("the host name contains characters that "
+                                 "are not allowed in one")
+            info.url = ""
+            return info
     if parts.port not in (None, 80, 443):
         info.warnings.append("unusual port %s" % parts.port)
     return info

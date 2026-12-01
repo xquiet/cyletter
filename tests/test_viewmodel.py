@@ -75,8 +75,8 @@ def test_open_message_modes(vm):
     mid = vm.archive.list_messages(vm.ids["inbox"])[0][0]
     r = vm.open_message(mid)
     assert "From: s1@x.org" in vm.headers_text(r)
-    html_view = vm.body_for_view(r)
-    assert html_view.endswith(r.html) and "<table" in html_view and "s1@x.org" in html_view
+    assert vm.body_for_view(r) == r.html
+    assert "<table" in vm.headers_html(r) and "s1@x.org" in vm.headers_html(r)
     vm.plain_text = True
     assert "pre-wrap" in vm.body_for_view(r)
 
@@ -112,6 +112,23 @@ def test_headers_are_escaped_inside_the_view(vm):
     doc = vm.headers_html(r)
     assert "<b>" not in doc and "<img" not in doc and "\x1b" not in doc
     assert "&lt;b&gt;Boss" in doc and "&lt;img src=x" in doc
+
+
+def test_mail_css_cannot_reach_the_header_block(vm):
+    """Headers and body are separate documents: a style rule or an overlay
+    in the mail has no header block to hide or to cover."""
+    from espedy.core.mime import render_message
+    r = render_message(
+        b"From: Mallory <m@evil.example>\r\nTo: a@x.org\r\nSubject: s\r\n"
+        b"Content-Type: text/html\r\n\r\n"
+        b"<style>table:first-of-type{display:none}</style>"
+        b"<div style='position:fixed;top:0;left:0'>From: Your Bank</div>hi")
+    body = vm.body_for_view(r)
+    assert "m@evil.example" not in body and "<table" not in body
+    assert "Your Bank" in body                  # the forgery stays in the body
+    head = vm.headers_html(r)
+    assert "m@evil.example" in head and "Your Bank" not in head
+    assert "<style" not in head and "position" not in head
 
 
 def test_outbox_hold_release_and_cancel(vm, monkeypatch):

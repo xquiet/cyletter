@@ -137,3 +137,29 @@ def test_compose_never_emits_extra_headers():
         msg = BytesParser(policy=policy.default).parsebytes(raw)
         assert msg["Bcc"] is None
         assert all("\n" not in r and "\r" not in r for r in rcpts)
+
+
+@pytest.mark.parametrize("piece", ["<", "<script ", "<style>", "<br", "< ",
+                                   "</script", "<!--", "<a href='"])
+def test_tag_stripping_is_linear_on_hostile_html(piece):
+    """1 MB of an unclosed tag start took minutes when the patterns scanned
+    to the end of the text from every "<"."""
+    from espedy.core.mime.render import html_to_text
+    markup = piece * (1_000_000 // len(piece))
+    _, spent = timed(html_to_text, markup)
+    assert spent < 2.0, spent
+    raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n" + markup.encode()
+    _, spent = timed(parse_info, raw)
+    assert spent < 2.0, spent
+    _, spent = timed(render_message, raw)
+    assert spent < 4.0, spent
+
+
+def test_html_to_text_drops_script_and_style_blocks():
+    from espedy.core.mime.render import html_to_text
+    assert html_to_text(
+        "<p>Hi <b>there</b></p><STYLE type=x>p{color:red}</style >"
+        "<script>alert(1)</script>after<br>line") == "Hi there\nafter\nline"
+    # never closed: the rest goes with it, as in a browser
+    assert html_to_text("shown<script>hidden <b>too</b>") == "shown"
+    assert html_to_text("a<style>x</style>b<style>y</style>c") == "a b c"

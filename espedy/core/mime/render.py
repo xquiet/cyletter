@@ -15,9 +15,11 @@ log = logging.getLogger(__name__)
 MAX_CID_BYTES = 8 * 1024 * 1024
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/jpg", "image/gif",
                 "image/webp", "image/bmp"}
-_TAG_RE = re.compile(r"<[^>]*>")
-_STYLE_RE = re.compile(r"<(script|style)\b.*?</\1\s*>", re.I | re.S)
-_BR_RE = re.compile(r"<\s*(br|/p|/div|/tr|/li|/h[1-6])\b[^>]*>", re.I)
+# These run on hostile HTML and must stay linear: "[^<>]", not "[^>]", so a
+# run of "<" without ">" is not scanned to the end from every "<".
+_TAG_RE = re.compile(r"<[^<>]*>")
+_BLOCK_RE = re.compile(r"<(script|style)\b", re.I)
+_BR_RE = re.compile(r"<\s{0,8}(br|/p|/div|/tr|/li|/h[1-6])\b[^<>]*>", re.I)
 
 
 @dataclass
@@ -130,8 +132,33 @@ def _content(part):
     return payload.decode("latin-1")
 
 
+def _without_blocks(markup: str) -> str:
+    """*markup* without its <script> and <style> elements, in one pass.
+
+    An element that is never closed takes the rest of the text with it, as
+    in a browser; that also keeps a mail made of unclosed "<script" from
+    costing a search to the end for each of them.
+    """
+    out, pos, lower = [], 0, None
+    for m in _BLOCK_RE.finditer(markup):
+        if m.start() < pos:
+            continue                    # inside a block already dropped
+        if lower is None:
+            lower = markup.lower()
+        out.append(markup[pos:m.start()])
+        end = lower.find("</" + m.group(1).lower(), m.end())
+        if end < 0:
+            pos = len(markup)
+            break
+        close = markup.find(">", end)
+        pos = len(markup) if close < 0 else close + 1
+        out.append(" ")
+    out.append(markup[pos:])
+    return "".join(out)
+
+
 def html_to_text(markup: str) -> str:
-    markup = _STYLE_RE.sub(" ", markup)
+    markup = _without_blocks(markup)
     markup = _BR_RE.sub("\n", markup)
     text = _html.unescape(_TAG_RE.sub("", markup))
     lines = [" ".join(line.split()) for line in text.splitlines()]

@@ -418,12 +418,20 @@ def main():
     win.show_message(mid)
     time.sleep(0.4)
     page = get(base + "/")[2]
-    src = re.search(r'<iframe[^>]*src="(/htmlview/[^"]+)"', page)
-    check("page: html view iframe", src is not None and 'sandbox=""' in page)
+    # two views: the header block, then the mail body, each its own document
+    frames = re.findall(r'<iframe[^>]*src="(/htmlview/[^"]+)"', page)
+    check("page: header and body iframes", len(frames) == 2
+          and page.count('sandbox=""') == 2, frames)
+    head_src, src = frames[0], frames[-1]
     check("page: message content not inlined", "track.example" not in page
           and "alert(1)" not in page)
     frame = {"Sec-Fetch-Dest": "iframe"}
-    status, headers, doc = get(base + src.group(1), frame)
+    status, headers, doc = get(base + src, frame)
+    head_doc = get(base + head_src, frame)[2]
+    check("headers: their own document", "ada@x.org" in head_doc
+          and "Quarterly wumpus" in head_doc and "tail" not in head_doc, head_doc)
+    check("doc: no header block for the mail to restyle",
+          "ada@x.org" not in doc and "Quarterly wumpus" not in doc, doc)
     check("doc: served", status == 200, status)
     check("doc: sanitized", "<script" not in doc and "onclick" not in doc
           and "track.example" not in doc, doc)
@@ -442,7 +450,7 @@ def main():
     win.view.setHtml(win.vm.body_for_view(win.current_rendered))
     time.sleep(0.3)
     page = get(base + "/")[2]
-    src2 = re.search(r'<iframe[^>]*src="(/htmlview/[^"]+)"', page).group(1)
+    src2 = re.findall(r'<iframe[^>]*src="(/htmlview/[^"]+)"', page)[-1]
     doc2 = get(base + src2, frame)[2]
     check("plain-text mode shows tag-free text", "pre-wrap" in doc2
           and "Hello offer" in doc2 and "<p>Hello" not in doc2, doc2[-300:])

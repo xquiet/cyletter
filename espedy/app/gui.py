@@ -168,9 +168,16 @@ class MainWindow:
         self.btn_att_open = f.createPushButton(att_row, "&Open")
         for w in (self.cmb_att, self.btn_att_save, self.btn_att_open):
             w.setEnabled(False)
+        # Headers and body are two views, two documents: nothing the mail
+        # brings (its CSS above all) can reach the header block. The header
+        # view never loads remote content and reports no link.
+        self.head_view = f.createHtmlView(bottom)
+        self.head_view.setStretchable(yui.YUIDimension.YD_VERT, True)
+        self.head_view.setWeight(yui.YUIDimension.YD_VERT, 25)
         self.view = f.createHtmlView(bottom)
         self.view.setNotify(True)
         self.view.setStretchable(yui.YUIDimension.YD_VERT, True)
+        self.view.setWeight(yui.YUIDimension.YD_VERT, 75)
         self.status = f.createLabel(root, "Ready")
 
         split.setStretchable(yui.YUIDimension.YD_HORIZ, True)
@@ -238,6 +245,7 @@ class MainWindow:
     def clear_reader(self):
         self.current_message = None
         self.current_rendered = None
+        self.head_view.setHtml("")
         self.view.setAllowRemote(False)
         self.view.setHtml("")
         self.btn_remote.setEnabled(False)
@@ -249,6 +257,7 @@ class MainWindow:
         self.current_rendered = r
         self.view.setAllowRemote(False)
         self.view.setCidResolver(lambda cid: r.cids.get(cid))
+        self.head_view.setHtml(self.vm.headers_html(r))
         self.view.setHtml(self.vm.body_for_view(r))
         self.btn_remote.setEnabled(bool(self.view.remoteContentBlocked()))
         self._fill_attachments(r)

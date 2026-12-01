@@ -20,7 +20,9 @@ log = logging.getLogger(__name__)
 
 PREVIEW_CHARS = 200
 MAX_BODY_CHARS = 1_000_000          # indexed text is capped, the raw stays whole
-_TAG_RE = re.compile(r"<[^>]*>")
+# "[^<>]", not "[^>]": on a run of "<" without ">" the latter scans to the end
+# of the text from every "<", which is quadratic (minutes for 1 MB of "<").
+_TAG_RE = re.compile(r"<[^<>]*>")
 _PARSER = BytesParser(policy=policy.compat32)
 _HEADER_PARSER = BytesHeaderParser(policy=policy.compat32)
 
