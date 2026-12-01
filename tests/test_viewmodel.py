@@ -69,6 +69,11 @@ def test_list_is_capped(tmp_path, monkeypatch):
                 a.add_message(f, mail(n), uid=n + 1)
         rows, truncated = MailViewModel(a).messages(f)
         assert len(rows) == LIST_LIMIT and truncated
+        # the newest LIST_LIMIT, newest first, and the query itself is
+        # limited: the list never loads the whole folder to show a part
+        newest = a.list_messages(f)[::-1][:LIST_LIMIT]
+        assert [r.message_id for r in rows] == [m[0] for m in newest]
+        assert a.newest_messages(f, 3) == a.list_messages(f)[::-1][:3]
 
 
 def test_open_message_modes(vm):

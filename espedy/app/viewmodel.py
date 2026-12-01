@@ -148,9 +148,9 @@ class MailViewModel:
     def messages(self, folder_id) -> tuple[list[MessageRow], bool]:
         """Newest first; second value tells whether the list was truncated."""
         arch, inner, slot = self._at(folder_id)
-        rows = arch.list_messages(inner)
+        rows = arch.newest_messages(inner, LIST_LIMIT + 1)
         truncated = len(rows) > LIST_LIMIT
-        rows = rows[-LIST_LIMIT:][::-1]
+        rows = rows[:LIST_LIMIT]
         base = slot * SLOT
         return [MessageRow(base + mid, "\\Seen" not in (flags or "").split(),
                            bool(att), _fmt_date(date),

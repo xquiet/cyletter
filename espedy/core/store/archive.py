@@ -401,6 +401,14 @@ class Archive:
             "FROM message WHERE folder_id = ? ORDER BY date, id",
             (folder_id,)).fetchall()
 
+    def newest_messages(self, folder_id, limit):
+        """Up to *limit* rows like `list_messages`, newest first. The limit
+        is in the query: a list never costs more than what it shows."""
+        return self._conn.execute(
+            "SELECT id, uid, date, subject, sender, flags, has_attach "
+            "FROM message WHERE folder_id = ? ORDER BY date DESC, id DESC "
+            "LIMIT ?", (folder_id, limit)).fetchall()
+
     def message_row(self, message_id):
         return self._conn.execute(
             "SELECT id, folder_id, uid, date, subject, sender, recipients, "

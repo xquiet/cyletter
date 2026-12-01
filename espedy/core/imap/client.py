@@ -416,7 +416,9 @@ class ImapClient:
             await self.capability()
 
     async def enable(self, *caps):
-        caps = [c for c in caps if c.upper() in self.capabilities]
+        # once per connection: what is enabled stays enabled
+        caps = [c for c in caps if c.upper() in self.capabilities
+                and c.upper() not in self.enabled]
         if caps and "ENABLE" in self.capabilities:
             before = set(self.enabled)
             await self.command("ENABLE", " ".join(caps))

@@ -1293,7 +1293,9 @@ class MainWindow:
             if fid in self.tree_items:
                 self.tree.selectItem(self.tree_items[fid])
             if fid is not None:
-                self.show_folder(fid)
+                # the message being read stays selected and open: actions
+                # start a sync, and its end must not blank the reader
+                self.show_folder(fid, keep_message=self.current_message)
             self.set_status(note + ("; outbox: " + outbox if outbox else ""))
         elif self.runner.running:
             self.refresh_while_syncing()

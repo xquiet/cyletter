@@ -438,7 +438,18 @@ class _Session:
         elif sub == "SEARCH":
             crit = args.upper()
             uids = []
-            for m in b.msgs:
+            in_uids = in_seqs = None
+            key = re.match(r"(UID )?([0-9*][0-9:*,]*)\s*$", crit)
+            if key and key.group(1):            # UID SEARCH UID lo:hi
+                in_uids = uidset(key.group(2), b.msgs)
+            elif key:                           # UID SEARCH <sequence set>
+                fake = [Msg(i, b"", (), 0) for i in range(1, len(b.msgs) + 1)]
+                in_seqs = uidset(key.group(2), fake)
+            for seq, m in enumerate(b.msgs, 1):
+                if in_uids is not None and m.uid not in in_uids:
+                    continue
+                if in_seqs is not None and seq not in in_seqs:
+                    continue
                 if "UNSEEN" in crit and "\\Seen" in m.flags:
                     continue
                 if "SUBJECT" in crit:

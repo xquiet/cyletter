@@ -129,6 +129,33 @@ Not measured: mailboxes with large attachments, high-latency links, 500k+
 messages, the GUI table with thousands of rows, FTS5 (not built into
 Mageia's SQLCipher).
 
+### Round trips and the message list, 2026-12-01
+
+Changes after the 2026-12-01 review. Numbers are from a synthetic archive
+(95,000 messages in one folder, tmpfs, cheap KDF) and the fake IMAP server
+of the tests, not from a real server.
+
+- **No whole-folder UID listing.** `UID SEARCH ALL` answers with one line,
+  and the client caps a line at 1 MiB: a folder above about 150,000 messages
+  could not sync at all. Sync now lists only from the fetch floor up
+  (`UID SEARCH UID floor:*`), takes the first window of a new folder by
+  position (`UID SEARCH n:*`), and above `engine.SEARCH_MAX` (50,000)
+  messages lists with `UID FETCH (UID)`, one short line per message. Whether
+  older mail is left is read from the message count; the part below the floor
+  is listed only when the floor is about to be cleared.
+- **Fewer commands for an unchanged folder.** `ENABLE` goes out once per
+  connection, not once per folder. With QRESYNC the extra `UID FETCH top+1:*`
+  is skipped when `UIDNEXT` shows nothing new, so such a folder costs its
+  `SELECT` only. A listing path no longer asks for the tail it already has.
+- **Flag changes of a folder are one commit**, not one per message.
+- **The list query is limited in SQL** (`Archive.newest_messages`):
+  36 ms instead of 877 ms for the 2,000 rows shown of 95,000.
+
+Still open: every user action starts a full sync of all accounts on a new
+connection; the raw message lives in the `message` row, so a flag change
+rewrites it; `render_message` runs on the UI thread; commit cost on a real
+disk (`synchronous=FULL`) is not measured.
+
 ## Part 3. Review 2026-10-22
 
 Status 2026-10-22. Review of commit `bcef941` plus the uncommitted delayed-send
@@ -349,7 +376,7 @@ locked" errors.
 | # | Sev | Finding |
 |---|---|---|
 | P1 | Medium | **The reading pane clears after every sync.** `poll_sync` calls `show_folder(self.current_folder)` without `keep_message` (`gui.py:753-754`), so `clear_reader()` runs. Every flag or read action asks for a sync, which means the selection, the open message and the remote-content allowance disappear a few seconds after the user acts. |
-| P2 | Medium | **Mail older than the newest 2,000 cannot be reached in the GUI.** The list is capped at `LIST_LIMIT=2000`, and the GUI has no search or paging. The status text is also wrong: `"%d message(s) (latest %d shown)" % (len(rows), len(rows))` (`gui.py:163`) prints "2000 message(s) (latest 2000 shown)". `list_messages` (`core/store/archive.py:307`) fetches every row to keep 2,000, which is 80% of the 124 ms. Use `ORDER BY date DESC LIMIT`. |
+| P2 | Medium | **Mail older than the newest 2,000 cannot be reached in the GUI.** The list is capped at `LIST_LIMIT=2000`, and the GUI has no search or paging. The status text is also wrong: `"%d message(s) (latest %d shown)" % (len(rows), len(rows))` (`gui.py:163`) prints "2000 message(s) (latest 2000 shown)". `list_messages` (`core/store/archive.py:307`) fetches every row to keep 2,000, which is 80% of the 124 ms. Use `ORDER BY date DESC LIMIT`. **The query is limited in SQL since 2026-12-01; reach beyond 2,000 and the status text are still open.** |
 | P3 | Low | **Timers stall behind modal dialogs.** The main loop polls every 500 ms (`gui.py:837`). While compose, the link prompt or the outbox is open, neither `poll_sync` nor the held-send timer runs, so "Send now" in the outbox does nothing until the dialog closes. Sync shows no progress beyond "syncing...". |
 
 Not measured: Qt/GTK rendering of 2,000 rows (Qt was blocked by the manatools

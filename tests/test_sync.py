@@ -448,3 +448,87 @@ def test_malformed_numbers_are_protocol_errors():
             engine._modseq({"MODSEQ": bad})
     with pytest.raises(ProtocolError):
         engine._number(None, "UID")             # a QRESYNC FETCH without UID
+
+
+@scenario
+async def test_listing_is_bounded_by_the_floor_and_never_the_whole_folder(
+        srv, arch, acc, connect):
+    """One SEARCH reply line for a whole big folder is over the client's line
+    cap; a folder synced from a floor only asks for what is above it."""
+    for n in range(1, 31):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, window=5, only={"INBOX"})
+    fid = arch.folder_by_remote(acc, "INBOX")
+    assert sorted(arch.local_messages(fid)) == [26, 27, 28, 29, 30]
+    assert arch.folder_floor(fid) == 26
+    srv.deliver("INBOX", mail(31))
+    del srv.log[:]
+    again = (await sync_account(arch, acc, c, window=5, only={"INBOX"}))["INBOX"]
+    assert again.added == 1 and arch.folder_floor(fid) == 26
+    searches = [l for l in srv.log if "SEARCH" in l]
+    assert not any(l.rstrip().endswith("SEARCH ALL") for l in srv.log), searches
+    assert all("26:*" in l for l in searches), searches
+    await c.close()
+
+
+@scenario
+async def test_big_folder_lists_uids_with_fetch(srv, arch, acc, connect, monkeypatch=None):
+    from espedy.core.sync import engine
+    old, engine.SEARCH_MAX = engine.SEARCH_MAX, 3
+    try:
+        for n in range(1, 11):
+            srv.deliver("INBOX", mail(n))
+        c = await connect()
+        await sync_account(arch, acc, c, window=4, only={"INBOX"})
+        fid = arch.folder_by_remote(acc, "INBOX")
+        assert arch.folder_floor(fid) == 7
+        srv.deliver("INBOX", mail(11))
+        box = srv.boxes["INBOX"]
+        gone = box.msgs.pop(7)                          # UID 8
+        box.modseq += 1
+        box.expunged.append((gone.uid, box.modseq))
+        del srv.log[:]
+        res = (await sync_account(arch, acc, c, window=4, only={"INBOX"}))["INBOX"]
+        assert (res.added, res.removed) == (1, 1)
+        assert sorted(arch.local_messages(fid)) == [7, 9, 10, 11]
+        assert not any("UID SEARCH UID" in l for l in srv.log)
+        res = await fetch_older(arch, fid, c, "INBOX", count=None)
+        assert res.added == 6 and arch.folder_floor(fid) is None
+        await c.close()
+    finally:
+        engine.SEARCH_MAX = old
+
+
+@scenario
+async def test_unchanged_folder_costs_few_commands(srv, arch, acc, connect):
+    for box in ("A", "B"):
+        srv.box(box)
+        srv.deliver(box, mail(1))
+    srv.deliver("INBOX", mail(2))
+    c = await connect()
+    await sync_account(arch, acc, c)
+    del srv.log[:]
+    await sync_account(arch, acc, c)
+    assert sum(" ENABLE " in l for l in srv.log) == 0       # once per connection
+    if "QRESYNC" in c.enabled:
+        # SELECT says what changed and UIDNEXT that nothing is new
+        assert not any("FETCH" in l or "SEARCH" in l for l in srv.log), srv.log
+    await c.close()
+
+
+@scenario
+async def test_uidvalidity_reset_forgets_the_stored_floor(srv, arch, acc, connect):
+    for n in range(1, 11):
+        srv.deliver("INBOX", mail(n))
+    c = await connect()
+    await sync_account(arch, acc, c, window=3)
+    fid = arch.folder_by_remote(acc, "INBOX")
+    assert arch.folder_floor(fid) == 8
+    box = srv.boxes["INBOX"]
+    box.uidvalidity += 1                    # recreated with two messages
+    del box.msgs[2:]
+    res = (await sync_account(arch, acc, c, window=3))["INBOX"]
+    assert res.reset and sorted(arch.local_messages(fid)) == [1, 2]
+    assert arch.folder_floor(fid) is None   # not the 8 of the old mailbox
+    await c.close()

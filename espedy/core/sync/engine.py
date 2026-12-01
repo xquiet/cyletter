@@ -34,6 +34,10 @@ SPECIAL_USE = {
 }
 BATCH = 20
 WINDOW = 25
+# A SEARCH reply is one line, and the client caps a line at 1 MiB (about
+# 150,000 UIDs). Above this many messages the UIDs are listed with FETCH,
+# one short line each.
+SEARCH_MAX = 50_000
 
 
 @dataclass
@@ -65,6 +69,24 @@ def _number(value, what) -> int:
         return int(value)
     except (TypeError, ValueError):
         raise ProtocolError("malformed %s in server response" % what) from None
+
+
+async def _list_uids(client, sel, lo=1, hi=None) -> set[int]:
+    """UIDs of the selected folder from *lo* to *hi* (None: the newest).
+
+    Never the whole folder when a part will do: the reply grows with what
+    is asked for, and a folder synced from a fetch floor only needs the
+    UIDs above it.
+    """
+    if hi is not None and hi < lo:
+        return set()
+    span = "%d:%s" % (lo, "*" if hi is None else hi)
+    if sel.exists > SEARCH_MAX:
+        uids = await client.uid_fetch(span, "UID")
+    else:
+        uids = await client.uid_search("UID " + span)
+    # "n:*" always answers with the newest message, also when it is below n
+    return {u for u in uids if u >= lo and (hi is None or u <= hi)}
 
 
 def _special_use(info):
@@ -190,7 +212,8 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
 
     track_modseq = sel.highestmodseq is not None and not sel.nomodseq
     new_uids: set[int] = set()
-    server_uids = None              # the full listing, when this path has one
+    listed = False                  # this path listed the UIDs from the floor up
+    old_floor = floor               # as stored: clear_folder reset it too
 
     path = ("QRESYNC" if use_qresync else "full listing" if sel.exists and not local
             else "CONDSTORE" if sel.exists and track_modseq and saved_ms is not None
@@ -199,20 +222,30 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
         gone = [u for u in sel.vanished if u in local]
         archive.delete_by_uids(folder_id, gone)
         res.removed += len(gone)
-        for d in sel.changed:
-            uid = _number(d.get("UID"), "UID")
-            if uid in local:
-                res.flags_changed += _apply_flags(archive, folder_id, uid, d, local)
-            else:
-                new_uids.add(uid)
+        with archive.transaction():     # one commit, not one per message
+            for d in sel.changed:
+                uid = _number(d.get("UID"), "UID")
+                if uid in local:
+                    res.flags_changed += _apply_flags(archive, folder_id, uid,
+                                                      d, local)
+                else:
+                    new_uids.add(uid)
     elif sel.exists and not local:
         # Nothing cached yet (first sync or after a reset): one listing is
         # enough, flags arrive together with each message body.
-        server_uids = set(await client.uid_search("ALL"))
-        new_uids = set(server_uids)
+        if floor is None and window and sel.exists > window:
+            # only the newest *window* messages, asked for by position
+            new_uids = set(await client.uid_search(
+                "%d:*" % (sel.exists - window + 1)))
+            floor = min(new_uids, default=None)
+        else:
+            new_uids = await _list_uids(client, sel, floor or 1)
+            listed = True
     elif sel.exists:
-        server_uids = set(await client.uid_search("ALL"))
-        gone = [u for u in local if u not in server_uids]
+        lo = floor or 1
+        server_uids = await _list_uids(client, sel, lo)
+        listed = True
+        gone = [u for u in local if u >= lo and u not in server_uids]
         archive.delete_by_uids(folder_id, gone)
         res.removed += len(gone)
         for u in gone:
@@ -222,29 +255,34 @@ async def sync_folder(archive, folder_id, client, name, *, batch=BATCH,
                              and not res.reset) else None
         flags_now = await client.uid_fetch("%d:*" % (floor or 1), items,
                                            changed_since=since)
-        for uid, d in flags_now.items():
-            if uid in local:
-                res.flags_changed += _apply_flags(archive, folder_id, uid, d, local)
+        with archive.transaction():     # one commit, not one per message
+            for uid, d in flags_now.items():
+                if uid in local:
+                    res.flags_changed += _apply_flags(archive, folder_id, uid,
+                                                      d, local)
         new_uids |= server_uids - set(local)
     else:
         archive.delete_by_uids(folder_id, list(local))
         res.removed += len(local)
         local = {}
-        server_uids = set()
+        floor = None                    # nothing at all left on the server
 
-    # Anything above our highest known UID is new, whatever the path found.
+    # Anything above our highest known UID is new. A listing already has
+    # it; QRESYNC reports it too, so the server is asked again only when
+    # its UIDNEXT says there is something (or does not say).
     top = max(local, default=0)
-    if sel.exists and (local or use_qresync):
+    if use_qresync and sel.exists and (sel.uidnext is None
+                                       or sel.uidnext > top + 1):
         tail = await client.uid_fetch("%d:*" % (top + 1), "UID")
         new_uids |= {u for u in tail if u > top}
     new_uids -= set(local)
 
-    old_floor = floor
-    if not local and floor is None and window and len(new_uids) > window:
-        floor = sorted(new_uids)[-window]
-    if floor is not None and server_uids is not None \
-            and not any(u < floor for u in server_uids):
-        floor = None                    # nothing older left on the server
+    if floor is not None and listed and len(new_uids | set(local)) >= sel.exists:
+        # Everything the folder holds seems to be at or above the floor.
+        # Mail that arrived after SELECT would look the same, so the part
+        # below is asked for before the floor is given up.
+        if not await _list_uids(client, sel, 1, floor - 1):
+            floor = None                # nothing older left on the server
     if floor is not None:
         new_uids = {u for u in new_uids if u >= floor}
     if floor != old_floor:              # before downloading: a rerun keeps it
@@ -286,8 +324,8 @@ async def fetch_older(archive, folder_id, client, name, *, count=WINDOW,
     # Below the newest local UID anything missing is ours to fetch: older mail
     # under the floor, and gaps an interrupted earlier run left above it.
     top = max(local, default=floor)
-    older = sorted((u for u in await client.uid_search("ALL")
-                    if u < top and u not in local), reverse=True)
+    older = sorted((u for u in await _list_uids(client, sel, 1, top - 1)
+                    if u not in local), reverse=True)
     todo = older if count is None else older[:count]
     # Lowered before downloading, to the lowest UID wanted and never above
     # the old floor: local mail must stay at or above it. It is cleared only
