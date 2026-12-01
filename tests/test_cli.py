@@ -639,3 +639,67 @@ def test_connection_errors_are_explained(env, capsys):
     err = capsys.readouterr().err
     assert "account home: the server 127.0.0.1 refused the connection" in err
     assert "Errno" not in err
+
+
+def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
+    run, lines, home = env
+    secrets = MemoryStore()
+    with ServerThread(tmp_path) as server:
+        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        server.deliver("INBOX", MAIL)
+        assert run("init", secrets=secrets) == 0
+        assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
+                   "--port", str(server.srv.port), secrets=secrets) == 0
+        assert run("sync", secrets=secrets) == 0
+
+        # a new password is tried on the server before it is stored
+        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "typo")
+        assert run("account", "password", "home", secrets=secrets) == 1
+        assert "refused this password" in capsys.readouterr().err
+        assert secrets.get("imap:home") == "secret"
+        server.srv.users["ada"] = "new-pw"              # changed on the server
+        assert run("sync", secrets=secrets) == 1
+        assert "espedy account password home" in capsys.readouterr().err
+        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "new-pw")
+        assert run("account", "password", "home", secrets=secrets) == 0
+        assert secrets.get("imap:home") == "new-pw"
+        assert run("sync", secrets=secrets) == 0
+        assert run("account", "password", "nobody", secrets=secrets) == 1
+        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "unchecked")
+        assert run("account", "password", "home", "--no-check", secrets=secrets) == 0
+        assert secrets.get("imap:home") == "unchecked"
+        secrets.set("imap:home", "new-pw")
+
+        # edit: only what is given changes, and the result is validated
+        assert run("account", "edit", "home", "--email", "ada@x.org",
+                   "--display-name", "Ada L", "--smtp-host", "127.0.0.1",
+                   "--smtp-port", str(server.smtp.port), "--smtp-security", "tls",
+                   secrets=secrets) == 0
+        (acc,) = load_accounts(home / "config.toml")
+        assert (acc.email, acc.display_name, acc.smtp_host) == \
+            ("ada@x.org", "Ada L", "127.0.0.1")
+        assert (acc.host, acc.username, acc.port) == ("127.0.0.1", "ada", server.srv.port)
+        assert run("account", "edit", "home", secrets=secrets) == 1     # nothing given
+        assert run("account", "edit", "home", "--port", "0", secrets=secrets) == 1
+        assert run("account", "edit", "home", "--security", "none",
+                   secrets=secrets) == 1                # needs --allow-insecure
+        assert run("account", "edit", "nobody", "--port", "1", secrets=secrets) == 1
+        assert load_accounts(home / "config.toml") == [acc]
+
+        # remove: unsent mail is not thrown away silently
+        assert run("compose", "--to", "bob@x.org", "-m", "hi", "--delay", "600",
+                   secrets=secrets) == 0
+        capsys.readouterr()
+        assert run("account", "remove", "home", secrets=secrets) == 1
+        assert "wait in the outbox" in capsys.readouterr().err
+        assert load_accounts(home / "config.toml") == [acc]
+        lines.clear()
+        assert run("account", "remove", "home", "--force", secrets=secrets) == 0
+        assert any("1 unsent message" in l for l in lines), lines
+        assert load_accounts(home / "config.toml") == []
+        assert secrets.get("imap:home") is None
+        from espedy.core.store import Archive
+        with Archive.open(next(home.rglob("*.espedy")), "archive-pw") as arch:
+            assert arch.find_account("home") is None and arch.outbox_items() == []
+        assert len(server.srv.boxes["INBOX"].msgs) == 1     # the server keeps its mail
+        assert run("account", "remove", "home", secrets=secrets) == 1

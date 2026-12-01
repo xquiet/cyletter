@@ -23,6 +23,12 @@ Microsoft open your browser to sign in; espedy never sees that password.</li>
 </ul>
 <p>Passwords and sign-in tokens go to the system keyring, never to the
 configuration file.</p>
+<p><b>File &gt; Accounts...</b> is for an account you already have: <b>Change
+password</b> tries the new password on the server before storing it, <b>Sign in
+again</b> repeats the browser sign-in of a Google or Microsoft account, and
+<b>Remove</b> forgets the account with the copy of its mail kept here. The mail
+on the server is not touched. Server names and ports are changed from a
+terminal with <code>espedy account edit NAME</code>.</p>
 
 <h2>Reading mail</h2>
 <p>Folders are on the left, the messages of the selected folder in the middle
@@ -140,7 +146,9 @@ sends, pushes your changes and refreshes the folders they touch and the inbox.</
 <code>unflag</code>, <code>delete</code>, <code>espedy move ID FOLDER</code>:
 change a message.</li>
 <li><code>espedy account add NAME</code>, <code>espedy account list</code>,
-<code>espedy account reauth NAME</code>: accounts.</li>
+<code>espedy account edit NAME</code>, <code>espedy account password NAME</code>,
+<code>espedy account reauth NAME</code>, <code>espedy account remove NAME</code>:
+accounts.</li>
 <li><code>espedy compose --to ADDRESS -m TEXT</code>, <code>espedy reply ID</code>,
 <code>espedy forward ID --to ADDRESS</code>: write mail.</li>
 <li><code>espedy outbox</code>: see waiting mail; <code>send-now</code>,

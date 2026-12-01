@@ -795,10 +795,52 @@ def main():
     check("manual dialog builds", len(built) == 4)
     win.show_about()
     check("about dialog builds", len(built) == 5)
+    win.accounts_dialog()
+    check("accounts dialog builds", len(built) == 6)
     app_meta = win.ui.app()
     check("about metadata set", app_meta.application_name == "espedy"
           and "python-manatools" in app_meta.credits, app_meta.application_name)
     win.factory.createPopupDialog = real_popup
+
+    # File > Accounts...: new password, sign in again, remove
+    (home_acc,) = load_accounts(app.paths.config_file)
+    app.secrets.set("imap:home", "old")
+    check("sign in again is for OAuth accounts",
+          "Change password" in win.sign_in_again(home_acc))
+    win._popup = lambda msg, *a, **k: ""
+    check("no password typed changes nothing", win.change_password(home_acc) is None
+          and app.secrets.get("imap:home") == "old")
+    win._popup = lambda msg, *a, **k: "typed"
+    tried = []
+
+    def blocking(message, fn, cancellable=False):
+        tried.append(message)
+        try:
+            return fn(threading.Event(), []), None
+        except Exception as exc:
+            return None, exc
+    win._run_blocking = blocking
+    said = win.change_password(home_acc)        # host "h" does not exist
+    check("a password that cannot be tried is not stored",
+          said.startswith("password not changed") and len(tried) == 1
+          and app.secrets.get("imap:home") == "old", said)
+    from espedy.core.mime import Draft as _Draft
+    win.vm.queue_draft(_Draft(from_addr="me@x.org", to=["bob@x.org"], subject="s",
+                              body="b"), "home", 600)
+    asked = []
+    win._popup = lambda msg, *a, **k: asked.append(msg) or False
+    check("remove asks, and says what is lost", win.remove_account(home_acc) is None
+          and "not touched" in asked[0] and "not sent yet" in asked[0]
+          and load_accounts(app.paths.config_file) != [], asked)
+    win._popup = lambda msg, *a, **k: True
+    win.show_folder(inbox)
+    said = win.remove_account(home_acc)
+    check("account removed with its mail and password", "removed" in said
+          and load_accounts(app.paths.config_file) == []
+          and arch.find_account("home") is None
+          and app.secrets.get("imap:home") is None, said)
+    check("window forgets the folder it showed", win.current_folder is None
+          and win.current_message is None and len(win.table._rows) == 0)
 
     print()
     sys.stdout.flush()

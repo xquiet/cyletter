@@ -96,6 +96,8 @@ class MainWindow:
         self.mi_report = bar.addItem(file_menu, "Sync &report", icon_name="view-list-text")
         self.mi_logdir = bar.addItem(file_menu, "Open &log folder", icon_name="folder-open")
         self.mi_addacc = bar.addItem(file_menu, "&Add account...", icon_name="list-add")
+        self.mi_accounts = bar.addItem(file_menu, "A&ccounts...",
+                                       icon_name="system-users")
         self.mi_prefs = bar.addItem(file_menu, "&Preferences...",
                                     icon_name="preferences-system")
         self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
@@ -480,6 +482,140 @@ class MainWindow:
             self.set_status("account %s added" % cfg.name)
             self.request_sync(full=True)
             return
+
+    # -- accounts: new password, sign in again, remove --------------------
+
+    def accounts_dialog(self):
+        """File > Accounts...: pick an account, then act on it."""
+        from manatools.aui.yui_common import YItem
+        yui, f = self.yui, self.factory
+        if self.runner.running:
+            self.set_status("a sync is running; try again when it finishes")
+            return
+        accounts = self._accounts()
+        if not accounts:
+            self.set_status("no account yet: File > Add account...")
+            return
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        f.createLabel(box, "Accounts")
+        combo = f.createComboBox(box, "&Account")
+
+        def fill():
+            combo.deleteAllItems()
+            combo.addItems([YItem(self._account_label(a)) for a in accounts])
+        fill()
+        note = f.createLabel(box, "")
+        row = f.createHBox(box)
+        b_pw = f.createPushButton(row, "Change &password...")
+        b_sign = f.createPushButton(row, "&Sign in again")
+        b_remove = f.createPushButton(row, "&Remove...")
+        f.createHStretch(row)
+        b_close = f.createPushButton(row, "&Close")
+        actions = {b_pw: self.change_password, b_sign: self.sign_in_again,
+                   b_remove: self.remove_account}
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() != yui.YEventType.WidgetEvent:
+                continue
+            w = ev.widget()
+            if w == b_close:
+                break
+            if w in actions:
+                item = combo.selectedItem()
+                chosen = [a for a in accounts
+                          if item is not None
+                          and self._account_label(a) == item.label()]
+                if not chosen:
+                    continue
+                said = actions[w](chosen[0])
+                if said:
+                    note.setText(safe_label(said, 300))
+                    self.set_status(said)
+                accounts = self._accounts()
+                if not accounts:
+                    break
+                if w == b_remove:
+                    fill()
+        dlg.destroy()
+
+    def _accounts(self):
+        try:
+            return load_accounts(self.app.paths.config_file)
+        except ConfigError as exc:
+            self.set_status("cannot read the accounts: %s" % exc)
+            return []
+
+    @staticmethod
+    def _account_label(acc) -> str:
+        return safe_label("%s  (%s at %s, %s)" % (
+            acc.name, acc.username, acc.host,
+            "password" if acc.auth == "password"
+            else "sign-in with %s" % (acc.oauth_provider or "OAuth2")), 120)
+
+    def change_password(self, acc):
+        """Ask for the new password, try it on the server, then store it.
+        Returns what to tell the user, or None when they gave up."""
+        if acc.auth != "password":
+            return "%s has no password here: use Sign in again" % acc.name
+        password = self._popup(
+            "New password for %s\nIt is tried on %s before it is stored."
+            % (acc.name, acc.host), "&Save", password=True, label="Password")
+        if not password:
+            return None
+        _done, exc = self._run_blocking(
+            "Trying the new password on %s..." % acc.host,
+            lambda cancel, log: self._quiet_app(log).account_password(
+                acc.name, password))
+        if exc is not None:
+            return "password not changed: %s" % exc
+        self.request_sync(full=True)
+        return "password of %s changed" % acc.name
+
+    def sign_in_again(self, acc):
+        if acc.auth != "oauth2":
+            return "%s signs in with a password: use Change password" % acc.name
+
+        def work(cancel, log):
+            app = self._quiet_app(log)
+            secret = app.secrets.get("oauthsecret:" + acc.name) or ""
+            app._save_oauth(acc, app._oauth_signin(acc, secret, cancel), secret)
+        _done, exc = self._run_blocking(
+            "Waiting for you to sign in in the browser...", work, cancellable=True)
+        if exc is not None:
+            return "sign-in failed: %s" % exc
+        self.request_sync(full=True)
+        return "signed in to %s again" % acc.name
+
+    def remove_account(self, acc):
+        app = self._quiet_app([])
+        try:
+            unsent = app.account_unsent(acc.name)
+        except Exception as exc:
+            return "cannot remove %s: %s" % (acc.name, exc)
+        text = ("Remove the account %s?\n"
+                "Its settings, its stored password and the copy of its mail "
+                "kept here are deleted.\n"
+                "The mail on the server is not touched." % acc.name)
+        if unsent:
+            text += ("\n%d message(s) in the outbox were not sent yet and "
+                     "are lost." % unsent)
+        if not self._popup(text, "&Remove"):
+            return None
+        try:
+            app.account_remove(acc.name, force=True)
+        except Exception as exc:
+            _log.warning("account not removed: %s", type(exc).__name__)
+            return "cannot remove %s: %s" % (acc.name, exc)
+        self.reload_tree()
+        if self.current_folder not in self.tree_items:     # it showed that account
+            self.current_folder, self._shown = None, None
+            self.table.deleteAllItems()
+            self.clear_reader()
+        self.schedule_send()
+        return "account %s removed" % acc.name
 
     # -- local archives ----------------------------------------------------
 
@@ -1472,6 +1608,8 @@ class MainWindow:
                     self.start_sync()
             elif item is self.mi_addacc:
                 self.act_add_account()
+            elif item is self.mi_accounts:
+                self.accounts_dialog()
             elif item is self.mi_newlocal:
                 self.act_new_local_archive()
             elif item is self.mi_newfolder:

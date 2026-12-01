@@ -19,7 +19,7 @@ def test_manual_ships_and_is_self_contained():
 def test_manual_names_real_menu_items():
     html = about.manual_html()
     for label in ("File &gt; Sync now", "File &gt; Sync report", "File &gt; Preferences...",
-                  "File &gt; Open log folder", "Compose &gt; Outbox...", "Load 25 older messages",
+                  "File &gt; Open log folder", "File &gt; Accounts...", "Compose &gt; Outbox...", "Load 25 older messages",
                   "Load remote content", "Plain text", "Detect servers"):
         assert label in html, label
 

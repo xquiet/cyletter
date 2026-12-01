@@ -153,6 +153,99 @@ class App:
                  cfg.port, "can send" if cfg.can_send else "cannot send")
         self.out("added account %s" % cfg.name)
 
+    def _account(self, name):
+        """``(accounts, the one called name)`` from the config."""
+        accounts = load_accounts(self.paths.config_file)
+        for acc in accounts:
+            if acc.name == name:
+                return accounts, acc
+        raise CliError("unknown account: %s" % name)
+
+    def account_unsent(self, name) -> int:
+        """Messages of this account still in the outbox, not sent yet."""
+        with self.open_archive() as arch:
+            acc_id = arch.find_account(name)
+            if acc_id is None:
+                return 0
+            return sum(1 for i in arch.outbox_items(acc_id) if i["state"] != "sent")
+
+    def account_remove(self, name, force=False):
+        """Forget an account: its settings, its stored password or sign-in,
+        and the copy of its mail kept here. The server is not touched.
+
+        Unsent mail in the outbox would be lost with it, so that is refused
+        unless *force*."""
+        accounts, acc = self._account(name)
+        unsent = self.account_unsent(name)
+        if unsent and not force:
+            raise CliError(
+                "%d message(s) of %s wait in the outbox and would be lost; "
+                "send or delete them first, or use --force" % (unsent, name))
+        with self.open_archive() as arch:
+            acc_id = arch.find_account(name)
+            lost = len(arch.pending_ops(acc_id)) if acc_id is not None else 0
+            if acc_id is not None:
+                arch.delete_account(acc_id)
+        for key in ("imap:", "oauth:", "oauthsecret:"):
+            self.secrets.delete(key + name)
+        save_accounts(self.paths.config_file, [a for a in accounts if a is not acc])
+        log.info("account removed: %d unsent message(s) and %d queued change(s) "
+                 "dropped with it", unsent, lost)
+        self.out("removed account %s; its mail stays on the server" % name)
+        if unsent or lost:
+            self.out("  dropped with it: %d unsent message(s), %d change(s) not "
+                     "yet sent to the server" % (unsent, lost))
+
+    def account_password(self, name, password, check=True):
+        """Store a new password for an account, after trying it on the
+        server (*check*), so a typing mistake is not what gets saved."""
+        _accounts, acc = self._account(name)
+        if acc.auth != "password":
+            raise CliError("account %s signs in with %s, not a password; use "
+                           "espedy account reauth %s" % (name, acc.oauth_provider
+                                                         or "OAuth2", name))
+        if not password:
+            raise CliError("empty password refused")
+        register_secret(password)
+        if check:
+            try:
+                run_async(self.check_account(acc, password))
+            except ImapCommandError as exc:
+                raise CliError("the server refused this password (%s); nothing "
+                               "was changed" % exc) from exc
+            except OSError as exc:
+                plain = explain_connection_error(exc, acc.host)
+                if plain is None:
+                    raise
+                raise CliError("%s; the password was not tried and nothing was "
+                               "changed" % plain) from exc
+        self.secrets.set("imap:" + name, password)
+        log.info("account password changed%s", "" if check else " (not tried)")
+        self.out("password of %s changed" % name)
+
+    EDITABLE = ("host", "username", "port", "security", "allow_insecure", "email",
+                "display_name", "smtp_host", "smtp_port", "smtp_security",
+                "smtp_username")
+
+    def account_edit(self, name, **changes):
+        """Change settings of an account (`EDITABLE`); None leaves one alone.
+        Not the name, which ties the account to its mail and its password."""
+        accounts, acc = self._account(name)
+        changes = {k: v for k, v in changes.items() if v is not None}
+        unknown = set(changes) - set(self.EDITABLE)
+        if unknown:
+            raise CliError("cannot change: %s" % ", ".join(sorted(unknown)))
+        if not changes:
+            raise CliError("nothing to change; see espedy account edit --help")
+        from dataclasses import replace
+        new = replace(acc, **changes)
+        new.validate()
+        save_accounts(self.paths.config_file,
+                      [new if a is acc else a for a in accounts])
+        log.info("account edited: %s", ", ".join(sorted(changes)))
+        self.out("changed %s of account %s" % (", ".join(sorted(changes)), name))
+        return new
+
     # -- OAuth2 ------------------------------------------------------------
 
     def _oauth_signin(self, cfg, client_secret, cancel=None):
@@ -195,11 +288,7 @@ class App:
                 self.secrets.delete("oauthsecret:" + cfg.name)
 
     def account_reauth(self, name, client_secret=None):
-        for acc in load_accounts(self.paths.config_file):
-            if acc.name == name:
-                break
-        else:
-            raise CliError("unknown account: %s" % name)
+        _accounts, acc = self._account(name)
         if acc.auth != "oauth2":
             raise CliError("account %s uses a password" % name)
         if client_secret is None:
@@ -219,7 +308,9 @@ class App:
         if acc.auth != "oauth2":
             password = self.secrets.get("imap:" + acc.name)
             if password is None:
-                raise CliError("no stored password for %s" % acc.name)
+                raise CliError("no stored password for %s; enter it in File > "
+                               "Accounts... or with: espedy account password %s"
+                               % (acc.name, acc.name))
             return await client.login(acc.username, password)
         tm, mech = self.token_manager(acc), acc.oauth().mechanism
         token = await asyncio.to_thread(tm.access_token)
@@ -257,6 +348,12 @@ class App:
                     await self._sync_one(arch, acc, quick)
                 except Exception as exc:
                     plain = explain_connection_error(exc, acc.host)
+                    if isinstance(exc, ImapCommandError) and exc.code \
+                            and str(exc.code[0]).upper() == "AUTHENTICATIONFAILED":
+                        plain = ("the server %s refused the sign-in. If the "
+                                 "password changed, enter the new one in File > "
+                                 "Accounts... or with: espedy account password %s"
+                                 % (acc.host, acc.name))
                     if plain is not None:   # same failure, in the user's words
                         log.warning("account %r: %s: %s", acc.name,
                                     type(exc).__name__, mask_addresses(exc))
@@ -786,6 +883,31 @@ def build_parser():
     asub.add_parser("list", help="list the accounts")
     ra = asub.add_parser("reauth", help="sign in again (OAuth2 accounts)")
     ra.add_argument("name")
+    pa = asub.add_parser("password", help="store a new password for an "
+                         "account, after trying it on the server")
+    pa.add_argument("name")
+    pa.add_argument("--no-check", action="store_true",
+                    help="store it without trying it (no connection)")
+    rm = asub.add_parser("remove", help="forget an account: its settings, its "
+                         "stored password and the copy of its mail kept "
+                         "here; the server is not touched")
+    rm.add_argument("name")
+    rm.add_argument("--force", action="store_true",
+                    help="also when unsent mail of it is in the outbox")
+    ed = asub.add_parser("edit", help="change settings of an account")
+    ed.add_argument("name")
+    ed.add_argument("--host", help="IMAP server")
+    ed.add_argument("--user", dest="username", help="IMAP user name")
+    ed.add_argument("--port", type=int)
+    ed.add_argument("--security", choices=("tls", "starttls", "none"))
+    ed.add_argument("--allow-insecure", action=argparse.BooleanOptionalAction,
+                    help="permit security=none (clear text!)")
+    ed.add_argument("--email", help="your address, needed to send")
+    ed.add_argument("--display-name")
+    ed.add_argument("--smtp-host")
+    ed.add_argument("--smtp-port", type=int)
+    ed.add_argument("--smtp-security", choices=("tls", "starttls", "none"))
+    ed.add_argument("--smtp-user", dest="smtp_username")
     s = sub.add_parser("sync", help="send what is due, push changes, download mail")
     s.add_argument("accounts", nargs="*")
     s.add_argument("--quick", action="store_true",
@@ -964,6 +1086,16 @@ def main(argv=None, *, paths=None, secrets=None, prompt=getpass.getpass,
                 app.account_add(cfg, pw, secret)
             elif args.sub == "reauth":
                 app.account_reauth(args.name, _client_secret(prompt, None))
+            elif args.sub == "password":
+                app._account(args.name)             # before asking for anything
+                pw = os.environ.get("ESPEDY_IMAP_PASSWORD") or \
+                    app.prompt("New IMAP password for %s: " % args.name)
+                app.account_password(args.name, pw, check=not args.no_check)
+            elif args.sub == "remove":
+                app.account_remove(args.name, args.force)
+            elif args.sub == "edit":
+                app.account_edit(args.name, **{k: getattr(args, k)
+                                               for k in App.EDITABLE})
             else:
                 app.account_list()
         elif args.cmd == "sync":
