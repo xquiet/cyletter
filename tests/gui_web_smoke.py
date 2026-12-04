@@ -84,8 +84,60 @@ def context_menu_checks(win, arch, inbox):
     check("context menu opened", len(menus) == 1)
     top = [c.label() for c in menus[0]._children if not c.isSeparator()]
     check("context menu entries",
-          top == ["&Move to", "&Copy to", "&Edit as new", "&Delete"], top)
-    move, copy, _edit, delete = [c for c in menus[0]._children if not c.isSeparator()]
+          top == ["&Open in a window", "&Reply to", "&Move to", "&Copy to",
+                  "&Edit as new", "&Delete"], top)
+    window, reply, move, copy, _edit, delete = [
+        c for c in menus[0]._children if not c.isSeparator()]
+    shown = []
+    win.message_dialog = shown.append
+    win.handle(pick(window))
+    check("menu opens the message in a window", shown == [target], shown)
+    # a double click (or Enter) on a row does the same
+    win.handle(widget_ev(yui.YEventReason.Activated))
+    check("double click opens the message in a window",
+          shown == [target, target], shown)
+    win.handle(widget_ev(yui.YEventReason.SelectionChanged))
+    check("a single click only fills the reading pane",
+          len(shown) == 2 and win.current_message == target, shown)
+    del win.message_dialog
+    win.current_message = None
+    win.handle(pick(win.mi_window))
+    check("Message > Open in a window needs a message",
+          "select a message" in win.status.text(), win.status.text())
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    menus.pop(0)
+    window, reply, move, copy, _edit, delete = [
+        c for c in menus[0]._children if not c.isSeparator()]
+    labels = [(c.label(), c.enabled()) for c in reply._children]
+    check("reply to: sender, all, list (off: not list mail)",
+          labels == [("&Sender", True), ("&All", True), ("Mailing &list", False)],
+          labels)
+    composed = []
+    real_compose = win.act_compose
+    win.act_compose = lambda kind, mid=None: composed.append((kind, mid))
+    win.handle(pick(reply._children[1]))
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    menus.pop(0)
+    window, reply, move, copy, _edit, delete = [
+        c for c in menus[0]._children if not c.isSeparator()]
+    win.handle(pick(reply._children[2]))          # disabled: no action behind it
+    check("reply to all from the menu", composed == [("replyall", target)], composed)
+    real_list = win.vm.list_address
+    win.vm.list_address = lambda mid: "list@x.org"
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    menus.pop(0)
+    window, reply, move, copy, _edit, delete = [
+        c for c in menus[0]._children if not c.isSeparator()]
+    check("list mail: reply to the list offered", reply._children[2].enabled())
+    win.handle(pick(reply._children[2]))
+    check("reply to the list from the menu",
+          composed[-1] == ("replylist", target), composed)
+    win.vm.list_address = real_list
+    win.act_compose = real_compose
+    win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
+    menus.pop(0)
+    window, reply, move, copy, _edit, delete = [
+        c for c in menus[0]._children if not c.isSeparator()]
     labels = [c.label() for c in move._children]
     check("move targets are safe labels", labels == ["Drafts", "R&&D ‹b›"], labels)
 
@@ -104,7 +156,7 @@ def context_menu_checks(win, arch, inbox):
 
     win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
     check("menu reopens on the same row", len(menus) == 3, len(menus))
-    move = [c for c in menus[-1]._children if not c.isSeparator()][0]
+    move = [c for c in menus[-1]._children if not c.isSeparator()][2]
     win.handle(pick(move._children[0]))
     check("move takes it out of the list", arch.message_location(target) is None
           and target not in [i.data() for i in win.table._rows]
@@ -893,6 +945,34 @@ def main():
     check("about dialog builds", len(built) == 5)
     win.accounts_dialog()
     check("accounts dialog builds", len(built) == 6)
+    shown_mid = arch.add_message(inbox, MAIL, uid=777)
+    win.clear_reader()
+    plain, win.vm.plain_text = win.vm.plain_text, False
+    win.message_dialog(shown_mid)
+    win.vm.plain_text = plain
+    views = []
+
+    def walk(w):
+        if type(w).__name__.startswith("YHtmlView"):
+            views.append(w)
+        for c in getattr(w, "_children", []):
+            walk(c)
+    walk(built[-1])
+    check("message dialog builds with header and body views",
+          len(built) == 7 and len(views) == 2, (len(built), views))
+    head_html, body_html = (v.html() if hasattr(v, "html") else v._html
+                            for v in views) if len(views) == 2 else ("", "")
+    check("message dialog: headers apart from the body",
+          "Quarterly wumpus" in head_html and "Quarterly wumpus" not in body_html
+          and "tail" in body_html, (head_html, body_html))
+    check("message dialog: remote content blocked, reader untouched",
+          len(views) == 2 and not views[1].allowRemote()
+          and views[1].remoteContentBlocked() and win.current_message is None,
+          [views[1].allowRemote(), views[1].remoteContentBlocked(),
+           win.current_message])
+    check("message dialog marks the message read",
+          not [r for r in win.vm.messages(inbox)[0]
+               if r.message_id == shown_mid][0].unread)
     app_meta = win.ui.app()
     check("about metadata set", app_meta.application_name == "cyletter"
           and "python-manatools" in app_meta.credits, app_meta.application_name)

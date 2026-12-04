@@ -15,6 +15,8 @@ from cyletter.core.textsafe import strip_controls
 _BAD_CHARS = re.compile("[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
 _ADDR_RE = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+$")
 MAX_ATTACHMENT = 50 * 1024 * 1024
+# RFC 2369: List-Post: <mailto:list@host?subject=...> (or "NO")
+_LIST_POST_RE = re.compile(r"<\s*mailto:([^<>?\s]+)", re.I)
 
 
 class ComposeError(ValueError):
@@ -154,12 +156,35 @@ def _shown(display, addr):
     return "%s <%s>" % (display, addr)
 
 
-def make_reply(original, from_addr, *, reply_all=False, my_addresses=()):
-    """Draft replying to *original* (a RenderedMessage)."""
+def list_address(original) -> str:
+    """Posting address of the mailing list *original* came through, from its
+    List-Post header; "" when it has none or the list takes no posts.
+
+    The header is as hostile as the rest of the mail: only the address of the
+    first mailto: is used, never its query (subject, cc, bcc, body), and it
+    must be a plain address.
+    """
+    found = _LIST_POST_RE.search(getattr(original, "list_post", "") or "")
+    if not found:
+        return ""
+    addr = found.group(1)
+    if _BAD_CHARS.search(addr) or "%" in addr or not _ADDR_RE.match(addr):
+        return ""
+    return addr
+
+
+def make_reply(original, from_addr, *, reply_all=False, to_list=False,
+               my_addresses=()):
+    """Draft replying to *original* (a RenderedMessage): to its sender, to
+    everybody (*reply_all*) or to its mailing list only (*to_list*)."""
     mine = {a.lower() for a in my_addresses} | {parseaddr(from_addr)[1].lower()}
     to = [original.reply_to or original.sender]
     cc = []
-    if reply_all:
+    if to_list:
+        to = [list_address(original)]
+        if not to[0]:
+            raise ComposeError("this message has no mailing list address")
+    elif reply_all:
         seen = {a for _d, a in parse_addresses(to, "To")}
         for d, a in parse_addresses([original.to, original.cc], "Cc"):
             if a.lower() not in mine and a not in seen:

@@ -163,3 +163,31 @@ def test_html_to_text_drops_script_and_style_blocks():
     # never closed: the rest goes with it, as in a browser
     assert html_to_text("shown<script>hidden <b>too</b>") == "shown"
     assert html_to_text("a<style>x</style>b<style>y</style>c") == "a b c"
+
+
+@pytest.mark.parametrize("header, expected", [
+    (b"<mailto:list@x.org?subject=Buy&bcc=spy@evil.org&body=hello>", "list@x.org"),
+    (b"<mailto:list@x.org?cc=spy@evil.org>, <mailto:other@evil.org>", "list@x.org"),
+    (b"<mailto:list@x.org%0D%0ABcc:spy@evil.org>", ""),
+    (b"<mailto:a@x.org,spy@evil.org>", ""),
+    (b"<mailto:<h1>URGENT</h1>@x.org>", ""),
+    (b"<https://evil.org/post>", ""),
+    (b"NO (posting not allowed)", ""),
+    (b"mailto:list@x.org", ""),
+    (b"<mailto:" + b"a" * 100000 + b"@x.org>", ""),
+])
+def test_list_post_gives_one_plain_address_or_nothing(header, expected):
+    """Reply to mailing list: List-Post is hostile. Only the address of its
+    first mailto: is used; its query cannot add recipients, a subject or text."""
+    from cyletter.core.mime import ComposeError, build_message, list_address, make_reply
+    orig = render_message(b"From: bob@x.org\r\nSubject: hi\r\nList-Post: " + header
+                          + b"\r\n\r\nbody\r\n")
+    assert list_address(orig) == expected
+    if not expected:
+        with pytest.raises(ComposeError):
+            make_reply(orig, "me@x.org", to_list=True)
+        return
+    draft = make_reply(orig, "me@x.org", to_list=True)
+    raw, _sender, rcpts = build_message(draft)
+    assert rcpts == [expected] and draft.cc == [] and draft.bcc == []
+    assert b"evil" not in raw and draft.subject == "Re: hi" and "hello" not in draft.body

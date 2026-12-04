@@ -42,6 +42,7 @@ class RenderedMessage:
     reply_to: str = ""
     bcc: str = ""                      # only a stored draft or Sent copy has one
     in_reply_to: str = ""
+    list_post: str = ""                # raw List-Post; see compose.list_address
     html: str = ""                     # always set: real HTML or <pre> text
     text: str = ""                     # always set: plain text view
     has_html: bool = False
@@ -198,7 +199,8 @@ def render_message(raw: bytes) -> RenderedMessage:
                           message_id=_hdr(hv, "Message-ID").strip(),
                           references=" ".join(_hdr(hv, "References").split()),
                           reply_to=_hdr(hv, "Reply-To", True), bcc=_hdr(hv, "Bcc", True),
-                          in_reply_to=_hdr(hv, "In-Reply-To").strip())
+                          in_reply_to=_hdr(hv, "In-Reply-To").strip(),
+                          list_post=_hdr(hv, "List-Post"))
     plain = html = None
     try:
         p = msg.get_body(preferencelist=("plain",))

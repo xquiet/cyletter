@@ -399,4 +399,8 @@ def test_opened_message_is_parsed_once_for_a_reply(vm, monkeypatch):
     assert vm.prepare_draft("forward", cfg, first).subject.startswith("Fwd:")
     vm.prepare_draft("reply", cfg, second)          # another message: parsed
     assert len(calls) == 1
+    # the list address: from the open message, else from the headers alone
+    assert vm.list_address(first) == "" and len(calls) == 1
+    assert vm.list_address(second) == "" and calls[-1] < vm.message_size(second)
+    assert vm.list_address(None) == "" and vm.list_address(999999) == ""
     assert r.subject and vm.message_size(999999) == 0

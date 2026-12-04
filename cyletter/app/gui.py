@@ -120,6 +120,8 @@ class MainWindow:
         self.mi_detach = bar.addItem(loc_menu, "&Close archive file",
                                      icon_name="document-close")
         msg_menu = bar.addMenu("&Message")
+        self.mi_window = bar.addItem(msg_menu, "&Open in a window",
+                                     icon_name="window-new")
         self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
         self.mi_read = bar.addItem(msg_menu, "Mark as &read", icon_name="mail-mark-read")
         self.mi_flag = bar.addItem(msg_menu, "&Flag / unflag", icon_name="mail-mark-important")
@@ -299,16 +301,18 @@ class MainWindow:
         self._remote_state(False)
         self._fill_attachments(None)
 
-    def show_message(self, message_id):
+    def _load_message(self, message_id):
         size = self.vm.message_size(message_id)
         if size >= self.vm.LARGE_MESSAGE:
             # parsed on another thread behind a small popup: the window
             # keeps answering instead of freezing for the length of it
-            r = self.vm.open_message(
+            return self.vm.open_message(
                 message_id, mark_read=True,
                 render=lambda raw: self._render_large(raw, size))
-        else:
-            r = self.vm.open_message(message_id, mark_read=True)
+        return self.vm.open_message(message_id, mark_read=True)
+
+    def show_message(self, message_id):
+        r = self._load_message(message_id)
         self.current_message = message_id
         self.current_rendered = r
         # remote content stays blocked unless the user said "always" for
@@ -339,16 +343,19 @@ class MainWindow:
         for w in (self.cmb_att, self.btn_att_save, self.btn_att_open):
             w.setEnabled(bool(atts))
 
-    def _selected_attachment(self):
-        if self.current_rendered is None or not self.current_rendered.attachments:
+    def _selected_attachment(self, rendered=None, combo=None):
+        """The attachment picked in *combo*; the reading pane's by default."""
+        if rendered is None:
+            rendered, combo = self.current_rendered, self.cmb_att
+        if rendered is None or not rendered.attachments:
             return None
-        sel = self.cmb_att.selectedItem()
-        labels = self.vm.attachment_labels(self.current_rendered)
+        sel = combo.selectedItem()
+        labels = self.vm.attachment_labels(rendered)
         idx = labels.index(sel.label()) if sel is not None and sel.label() in labels else 0
-        return self.current_rendered.attachments[idx]
+        return rendered.attachments[idx]
 
-    def save_attachment(self):
-        att = self._selected_attachment()
+    def save_attachment(self, att=None):
+        att = att or self._selected_attachment()
         if att is None:
             return
         path = self.ui.app().askForSaveFileName(safe_name(att.name), "*",
@@ -362,8 +369,8 @@ class MainWindow:
         except OSError as exc:
             self.set_status("cannot save: %s" % exc)
 
-    def open_attachment(self):
-        att = self._selected_attachment()
+    def open_attachment(self, att=None):
+        att = att or self._selected_attachment()
         if att is None:
             return
         if is_risky(att.name) and not self._popup(
@@ -482,6 +489,86 @@ class MainWindow:
             if ev.widget() == view:
                 self.open_link(view.lastActivatedUrl())
         dlg.destroy()
+
+    def message_dialog(self, mid=None):
+        """Message > Open in a window, or a double click on a list row: the
+        message alone in a larger dialog. Same two sanitising views as the
+        reading pane, and the same rule for remote content."""
+        from manatools.aui.yui_common import YItem
+        mid = self.current_message if mid is None else mid
+        if mid is None:
+            self.set_status("select a message first")
+            return
+        if mid == self.current_message and self.current_rendered is not None:
+            r = self.current_rendered   # on screen already: do not parse twice
+        else:
+            r = self._load_message(mid)
+        yui, f = self.yui, self.factory
+        dlg = f.createPopupDialog()
+        box = f.createVBox(dlg)
+        opts = f.createHBox(box)
+        b_remote = f.createPushButton(opts, "Load &remote content")
+        lbl_remote = f.createLabel(opts, "")
+        f.createHStretch(opts)
+        cmb = b_save = b_open = None
+        if r.attachments:
+            att_row = f.createHBox(box)
+            cmb = f.createComboBox(att_row, "Attachments")
+            cmb.addItems([YItem(lbl) for lbl in self.vm.attachment_labels(r)])
+            b_save = f.createPushButton(att_row, "Sa&ve...")
+            b_open = f.createPushButton(att_row, "&Open")
+        try:
+            area = f.createMinSize(box, 800, 600)
+        except Exception:               # not every back end sizes popups
+            area = box
+        views = f.createVBox(area)
+        head = f.createHtmlView(views)
+        head.setStretchable(yui.YUIDimension.YD_VERT, True)
+        head.setWeight(yui.YUIDimension.YD_VERT, 20)
+        view = f.createHtmlView(views)
+        view.setNotify(True)
+        view.setStretchable(yui.YUIDimension.YD_VERT, True)
+        view.setWeight(yui.YUIDimension.YD_VERT, 80)
+        view.setAllowRemote(self.vm.remote_allowed(r))
+        view.setCidResolver(lambda cid: r.cids.get(cid))
+        head.setHtml(self.vm.headers_html(r))
+        view.setHtml(self.vm.body_for_view(r))
+        blocked = bool(view.remoteContentBlocked())
+        b_remote.setEnabled(blocked)
+        lbl_remote.setText(self.REMOTE_BLOCKED if blocked else "")
+        row = f.createHBox(box)
+        compose = {f.createPushButton(row, "&Reply"): "reply",
+                   f.createPushButton(row, "Reply to &all"): "replyall",
+                   f.createPushButton(row, "&Forward"): "forward"}
+        f.createHStretch(row)
+        b_close = f.createPushButton(row, "C&lose")
+        b_close.setDefault(True)
+        then = None
+        while True:
+            ev = dlg.waitForEvent()
+            if ev.eventType() == yui.YEventType.CancelEvent:
+                break
+            if ev.eventType() != yui.YEventType.WidgetEvent:
+                continue
+            w = ev.widget()
+            if w == b_close:
+                break
+            if w in compose:
+                then = compose[w]
+                break
+            if w == b_remote:
+                view.setAllowRemote(True)
+                b_remote.setEnabled(False)
+                lbl_remote.setText("")
+            elif w == view:
+                self.open_link(view.lastActivatedUrl())
+            elif b_save is not None and w == b_save:
+                self.save_attachment(self._selected_attachment(r, cmb))
+            elif b_open is not None and w == b_open:
+                self.open_attachment(self._selected_attachment(r, cmb))
+        dlg.destroy()
+        if then is not None:            # the compose window replaces this one
+            self.act_compose(then, mid)
 
     def show_sync_report(self):
         """File > Sync report: the whole last run in a view that scrolls,
@@ -1309,7 +1396,8 @@ class MainWindow:
         return ids[i + 1] if i + 1 < len(ids) else ids[i - 1]
 
     def open_message_menu(self):
-        """Right-click on a list row: Move to, Copy to, Edit, Delete."""
+        """Right-click on a list row: Open in a window, Reply to, Move to,
+        Copy to, Edit, Delete."""
         from manatools.aui.yui_common import YMenuItem
         sel = self.table.selectedItem()
         mid = sel.data() if sel is not None else None
@@ -1317,6 +1405,19 @@ class MainWindow:
             return
         root = YMenuItem("message", is_menu=True)
         actions = {}
+        actions[id(root.addItem("&Open in a window", icon_name="window-new"))] = \
+            lambda: self.message_dialog(mid)
+        sub = root.addMenu("&Reply to", icon_name="mail-reply-sender")
+        to_list = bool(self.vm.list_address(mid))
+        for kind, label, icon, usable in (
+                ("reply", "&Sender", "mail-reply-sender", True),
+                ("replyall", "&All", "mail-reply-all", True),
+                ("replylist", "Mailing &list", "mail-reply-list", to_list)):
+            item = sub.addItem(label, icon_name=icon)
+            if usable:
+                actions[id(item)] = lambda kind=kind: self.act_compose(kind, mid)
+            else:           # not list mail, or the list takes no posts
+                item.setEnabled(False)
         for verb, label, icon in (("move", "&Move to", "go-jump"),
                                   ("copy", "&Copy to", "edit-copy")):
             sub = root.addMenu(label, icon_name=icon)
@@ -1912,6 +2013,8 @@ class MainWindow:
                 self.open_log_folder()
             elif item is self.mi_report:
                 self.show_sync_report()
+            elif item is self.mi_window:
+                self.message_dialog()
             elif item is self.mi_unread:
                 self.act_on_message("unread")
             elif item is self.mi_read:
@@ -1955,6 +2058,11 @@ class MainWindow:
             elif w == self.table and self.has_context_menu and \
                     ev.reason() == yui.YEventReason.ContextMenuActivated:
                 self.open_message_menu()
+            elif w == self.table and ev.reason() == yui.YEventReason.Activated:
+                # double click, or Enter on a row
+                sel = self.table.selectedItem()
+                if sel is not None and sel.data() is not None:
+                    self.message_dialog(sel.data())
             elif w == self.table:
                 sel = self.table.selectedItem()
                 if sel is not None and sel.data() is not None:

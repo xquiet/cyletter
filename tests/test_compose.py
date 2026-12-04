@@ -7,6 +7,7 @@ import pytest
 from cyletter.core.mime import (ComposeError, Draft, build_draft, build_message, make_edit,
                               make_forward,
                               make_reply, render_message)
+from cyletter.core.mime import list_address
 
 
 def parse(raw):
@@ -150,3 +151,19 @@ def test_reply_to_a_name_with_a_comma():
     # and a draft saved with such a recipient can be edited and sent
     edit = make_edit(render_message(build_draft(d)), "me@x.org")
     assert build_message(edit)[2] == ["hans@x.org", "anna@x.org"]
+
+
+def test_reply_to_the_mailing_list():
+    orig = render_message(
+        b"From: Bob <bob@x.org>\r\nTo: Devs <devs@lists.x.org>\r\nCc: dee@x.org\r\n"
+        b"Reply-To: bob@x.org\r\nSubject: Plans\r\nMessage-ID: <m1@x.org>\r\n"
+        b"List-Post: <mailto:devs@lists.x.org>\r\n\r\nbody\r\n")
+    assert list_address(orig) == "devs@lists.x.org"
+    d = make_reply(orig, "me@x.org", to_list=True)
+    assert d.to == ["devs@lists.x.org"] and d.cc == []
+    assert d.subject == "Re: Plans" and d.in_reply_to == "<m1@x.org>"
+    assert build_message(d)[2] == ["devs@lists.x.org"]
+    plain = render_message(b"From: bob@x.org\r\nSubject: hi\r\n\r\nx")
+    assert list_address(plain) == ""
+    with pytest.raises(ComposeError):
+        make_reply(plain, "me@x.org", to_list=True)

@@ -24,7 +24,7 @@ malware running as the user while the archive is unlocked, hardware attacks.
 | IMAP parser | Any malformed reply becomes `ProtocolError`, never another exception; line, literal and per-command size caps; timeouts; mutation fuzzing of the parser and a chaos server | `test_security_imap` (4,000 parser mutations, 150 chaos sessions; both scale with `CYLETTER_FUZZ_ITERATIONS`, `CYLETTER_CHAOS_SESSIONS`) |
 | Command injection | Mailbox names and arguments are quoted or sent as literals; CR/LF in names cannot start a command | `test_security_imap::test_mailbox_names_cannot_inject_commands` |
 | MIME parsing | Never raises; hostile shapes (30,000-deep nesting, 20,000 parts, 3 MB header lines, 100,000-address headers, encoded-word bombs, 1 MB of unclosed tags) finish in seconds: tag stripping for the index and the plain-text view is linear; indexed text capped | `test_security_mime` |
-| Header injection (outgoing) | Control characters and every Unicode line separator rejected in all header values and addresses; Bcc never in headers; 7-bit safe wire format | `test_security_mime`, `test_compose` |
+| Header injection (outgoing) | Control characters and every Unicode line separator rejected in all header values and addresses; Bcc never in headers; 7-bit safe wire format; a reply to the mailing list takes one plain address from the first `mailto:` of `List-Post` and never its query (no recipients, subject or text from the header) | `test_security_mime`, `test_compose` |
 | HTML mail | Sanitizer (manatools `YHtmlView`) checked against 73 XSS/tracking/spoofing vectors by an independent checker; remote content blocked by default | `test_security_html` |
 | Links | Never opened by the view; confirmation shows the cleaned target, flags user-info tricks, look-alike (IDN) hosts, bare IPs, hidden characters; only http/https/mailto open; a link whose host part a browser would read differently (a backslash, `%`-escapes or other characters no host name has) is not opened | `test_security_text` |
 | Terminal output | Escape sequences, control codes and bidi overrides stripped from everything the CLI prints (subjects, bodies, names, server errors) | `test_cli`, `test_security_text` |
@@ -220,7 +220,7 @@ XFAIL test_security_html.py::test_vector_is_neutralised[style comment trick]
 |---|---|
 | `test_security_html` | 117 |
 | `test_oauth` | 53 |
-| `test_security_mime` | 38 |
+| `test_security_mime` | 56 |
 | `test_security_text` | 31 |
 | `test_security_imap` | 22 (4,000 parser mutations, 150 chaos sessions by default) |
 | `test_attachments` | 21 |

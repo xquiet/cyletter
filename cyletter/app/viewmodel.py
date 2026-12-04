@@ -13,7 +13,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from cyletter.core.mime import (Draft, RenderedMessage, build_draft, build_message, is_risky,
-                              make_edit,
+                              list_address, make_edit,
                               make_forward, make_reply, render_message)
 from cyletter.core.smtp import describe_wait
 from cyletter.core.store import local
@@ -410,8 +410,9 @@ class MailViewModel:
     # -- composing -----------------------------------------------------------
 
     def prepare_draft(self, kind, account_cfg, message_id=None) -> Draft:
-        """*kind*: new, reply, replyall, forward or edit (the message itself
-        again: a saved draft, or a template). Needs a sending account."""
+        """*kind*: new, reply, replyall, replylist (to the mailing list only),
+        forward or edit (the message itself again: a saved draft, or a
+        template). Needs a sending account."""
         sender = account_cfg.sender_address()
         if kind == "new" or message_id is None:
             return Draft(from_addr=sender)
@@ -426,7 +427,26 @@ class MailViewModel:
         if kind == "edit":
             return make_edit(original, sender)
         return make_reply(original, sender, reply_all=(kind == "replyall"),
+                          to_list=(kind == "replylist"),
                           my_addresses=[account_cfg.email])
+
+    def list_address(self, message_id) -> str:
+        """Posting address of the mailing list the message came through, ""
+        when it is not list mail. Reads the headers only."""
+        if message_id is None:
+            return ""
+        opened_id, opened = getattr(self, "_opened", (None, None))
+        if opened_id == message_id:
+            return list_address(opened)
+        try:
+            arch, inner, _slot = self._at(message_id)
+            raw = arch.raw_message(inner)
+        except (actions.ActionError, KeyError):
+            return ""
+        if not raw:
+            return ""
+        head = raw.split(b"\r\n\r\n", 1)[0].split(b"\n\n", 1)[0]
+        return list_address(render_message(head))
 
     def is_draft(self, message_id) -> bool:
         """The message sits in the Drafts folder of its account."""
