@@ -18,11 +18,11 @@ from pathlib import Path
 os.environ["MUI_BACKEND"] = "web"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from espedy.app.cli import App                      # noqa: E402
-from espedy.app.config import Paths                 # noqa: E402
-from espedy.app.gui import MainWindow               # noqa: E402
-from espedy.app.secrets import MemoryStore          # noqa: E402
-from espedy.core.store import Archive, kdf          # noqa: E402
+from cyletter.app.cli import App                      # noqa: E402
+from cyletter.app.config import Paths                 # noqa: E402
+from cyletter.app.gui import MainWindow               # noqa: E402
+from cyletter.app.secrets import MemoryStore          # noqa: E402
+from cyletter.core.store import Archive, kdf          # noqa: E402
 
 kdf.KDF_PROFILES[1] = kdf.KdfParams(1, 8, 1)
 FAILS = []
@@ -210,7 +210,7 @@ def local_archive_checks(win, arch, inbox, tmp):
           and win.vm.pending_changes() == pending
           and total(win.tree_items[deep].label()) == ("2026", 1), win.status.text())
 
-    out = tmp / "keep.espedy"
+    out = tmp / "keep.cyletter"
     win.ui.app().askForSaveFileName = lambda *a: str(out)
 
     def run_blocking(msg, fn, cancellable=False):   # as the real one, no thread
@@ -239,7 +239,7 @@ def local_archive_checks(win, arch, inbox, tmp):
     check("exported file is not plain text", b"wumpus" not in out.read_bytes()
           and b"SQLite format 3" not in out.read_bytes())
     answers[:] = [None]
-    out2 = tmp / "never.espedy"
+    out2 = tmp / "never.cyletter"
     win.ui.app().askForSaveFileName = lambda *a: str(out2)
     win.handle(pick(win.mi_export))
     check("no export without a passphrase", not out2.exists())
@@ -424,11 +424,11 @@ def more_local_checks(win, arch, inbox, out, node_item, pick, answers, asked):
 
 def main():
     tmp = Path(tempfile.mkdtemp())
-    arch = Archive.create(tmp / "a.espedy", "pw")
+    arch = Archive.create(tmp / "a.cyletter", "pw")
     acc = arch.add_account("home", "imap")
     inbox = arch.add_folder(acc, "INBOX", remote_name="INBOX")
     mid = arch.add_message(inbox, MAIL, uid=1)
-    app = App(Paths(tmp / "c.toml", tmp / "a.espedy"), MemoryStore(),
+    app = App(Paths(tmp / "c.toml", tmp / "a.cyletter"), MemoryStore(),
               prompt=lambda _p: "pw", out=lambda *_a: None)
     win = MainWindow(app, "pw", arch, auto_sync=False)
     opened = []
@@ -550,7 +550,7 @@ def main():
     shown = []
     real_html_dialog = win._html_dialog
     win._html_dialog = shown.append
-    win.sync_log.append("12:00:00 WARNING espedy.core.sync.push: change 1 <b>dropped</b>")
+    win.sync_log.append("12:00:00 WARNING cyletter.core.sync.push: change 1 <b>dropped</b>")
     win.handle(type("E", (), {"eventType": lambda s: win.yui.YEventType.MenuEvent,
                               "item": lambda s: win.mi_report})())
     check("sync report shows the run, problems first, escaped",
@@ -575,7 +575,7 @@ def main():
     win.temp.cleanup()
 
     # composing: a reply draft is prepared from the stored mail and queued
-    from espedy.app.config import AccountConfig, save_accounts
+    from cyletter.app.config import AccountConfig, save_accounts
     save_accounts(app.paths.config_file, [AccountConfig(
         "home", "h", "u", email="me@x.org", smtp_host="smtp.x.org")])
     mid2 = arch.add_message(inbox, MAIL.replace(b"Subject: Quarterly wumpus",
@@ -629,7 +629,7 @@ def main():
           and win.current_message is None
           and dmid not in [i.data() for i in win.table._rows])
     # Save draft: the new copy replaces the one that was opened
-    from espedy.app.gui import SAVED_DRAFT
+    from cyletter.app.gui import SAVED_DRAFT
     old = arch.add_message(drafts, b"From: old@x.org\r\nSubject: v1\r\n\r\nx\r\n", uid=2)
     win.show_folder(drafts)
     win.show_message(old)
@@ -676,7 +676,7 @@ def main():
     check("no repeat sync for an attempted message", win.next_send_at is None
           and not win.runner.running)
     win.auto_sync = False
-    from espedy.app.config import Preferences, load_accounts, save_preferences
+    from cyletter.app.config import Preferences, load_accounts, save_preferences
     save_preferences(app.paths.config_file, Preferences(delay_send=True))
     check("preferences read by the window", win.preferences().default_delay == 60)
     check("accounts kept with preferences",
@@ -737,7 +737,7 @@ def main():
     import logging
 
     def warning_sync():
-        logging.getLogger("espedy.core.sync.push").warning(
+        logging.getLogger("cyletter.core.sync.push").warning(
             "change 1 (flags) dropped: NO gone")
     win._sync_fn = warning_sync
     win.start_sync()
@@ -881,7 +881,7 @@ def main():
         built.append(dlg)
         return dlg
     win.factory.createPopupDialog = closing_popup
-    from espedy.core.mime import Draft
+    from cyletter.core.mime import Draft
     check("compose dialog builds", MainWindow._compose_dialog(
         win, Draft(from_addr="me@x.org"), "home") is None and len(built) == 1)
     win.preferences_dialog()
@@ -894,13 +894,13 @@ def main():
     win.accounts_dialog()
     check("accounts dialog builds", len(built) == 6)
     app_meta = win.ui.app()
-    check("about metadata set", app_meta.application_name == "espedy"
+    check("about metadata set", app_meta.application_name == "cyletter"
           and "python-manatools" in app_meta.credits, app_meta.application_name)
     win.factory.createPopupDialog = real_popup
 
     # Outbox > Edit: back to the compose window; dropped, it waits as before
     win.auto_sync = False
-    from espedy.core.mime import Draft as _D
+    from cyletter.core.mime import Draft as _D
     oid = win.vm.queue_draft(_D(from_addr="me@x.org", to=["bob@x.org"], subject="s",
                                 body="old text"), "home", 600)
     before = [i for i in arch.outbox_items() if i["id"] == oid][0]["send_after"]
@@ -947,7 +947,7 @@ def main():
     check("a password that cannot be tried is not stored",
           said.startswith("password not changed") and len(tried) == 1
           and app.secrets.get("imap:home") == "old", said)
-    from espedy.core.mime import Draft as _Draft
+    from cyletter.core.mime import Draft as _Draft
     win.vm.queue_draft(_Draft(from_addr="me@x.org", to=["bob@x.org"], subject="s",
                               body="b"), "home", 600)
     asked = []

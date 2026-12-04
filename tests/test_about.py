@@ -3,14 +3,14 @@
 
 import re
 
-import espedy
-from espedy.app import about
+import cyletter
+from cyletter.app import about
 
 
 def test_manual_ships_and_is_self_contained():
     html = about.manual_html()
-    assert "<h1>espedy manual</h1>" in html
-    assert "Version %s." % espedy.__version__ in html and "@VERSION@" not in html
+    assert "<h1>cyletter manual</h1>" in html
+    assert "Version %s." % cyletter.__version__ in html and "@VERSION@" not in html
     # nothing to fetch, nothing to run: it is shown like a mail
     assert not re.search(r"<(script|img|iframe|link|style|object)\b", html, re.I)
     assert not re.search(r"\b(src|href)\s*=", html, re.I)
@@ -36,8 +36,8 @@ def test_credits_name_manatools():
 
 def test_about_metadata():
     meta = about.about_metadata()
-    assert meta["application_name"] == "espedy"
-    assert meta["version"] == espedy.__version__
+    assert meta["application_name"] == "cyletter"
+    assert meta["version"] == cyletter.__version__
     assert meta["license"] == "GPL-3.0-or-later"
     assert meta["authors"] == "Matteo Pasotti &lt;xquiet@coriolite.com&gt;"
     assert set(meta) == {"application_name", "version", "authors", "description",

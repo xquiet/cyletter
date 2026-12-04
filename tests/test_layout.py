@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Architecture guard: espedy.core must stay free of GUI imports."""
+"""Architecture guard: cyletter.core must stay free of GUI imports."""
 
 import ast
 from pathlib import Path
 
 FORBIDDEN = {"manatools", "PySide6", "PyQt6", "gi", "curses", "tkinter"}
-CORE = Path(__file__).resolve().parent.parent / "espedy" / "core"
+CORE = Path(__file__).resolve().parent.parent / "cyletter" / "core"
 
 
 def _imported_roots(path):
@@ -27,12 +27,12 @@ def test_core_has_no_gui_imports():
 
 
 def test_version():
-    import espedy
+    import cyletter
 
-    assert espedy.__version__
+    assert cyletter.__version__
 
 
-# Only espedy.app configures logging; core just asks for its logger.
+# Only cyletter.app configures logging; core just asks for its logger.
 LOG_CONFIG = {"basicConfig", "addHandler", "removeHandler", "setLevel",
               "dictConfig", "fileConfig", "disable", "captureWarnings"}
 

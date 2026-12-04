@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Run espedy from this checkout inside a private virtualenv, against a
+# Run cyletter from this checkout inside a private virtualenv, against a
 # throwaway clone of python-manatools on its main branch (YHtmlView and
 # context menus).
 # Nothing is installed system-wide and the real manatools checkout is
 # only read from, never switched or modified.
 #
 #   ./run.sh                 start the GUI on your profile (same as: ./run.sh gui);
-#                            the first time, creates the profile (espedy init)
-#   ./run.sh demo            build a demo profile in /tmp/espedy-demo and open it
+#                            the first time, creates the profile (cyletter init)
+#   ./run.sh demo            build a demo profile in /tmp/cyletter-demo and open it
 #   ./run.sh test [args]     run pytest (e.g. ./run.sh test tests/test_store.py -q)
 #   ./run.sh update          pull new manatools commits into the throwaway clone
 #   ./run.sh clean           remove the virtualenv and the throwaway clone
-#   ./run.sh <anything>      passed to "python -m espedy" (sync, list, show ...)
+#   ./run.sh <anything>      passed to "python -m cyletter" (sync, list, show ...)
 #
 # Overrides (environment):
 #   MANATOOLS_SRC     repo to clone from  (default ~/Workspace/python-manatools)
 #   MANATOOLS_BRANCH  branch to use       (default main)
-#   MANATOOLS_DIR     where the clone goes (default ${TMPDIR:-/tmp}/espedy-manatools-$USER)
-#   ESPEDY_VENV       virtualenv dir      (default ./.venv, git-ignored)
+#   MANATOOLS_DIR     where the clone goes (default ${TMPDIR:-/tmp}/cyletter-manatools-$USER)
+#   CYLETTER_VENV       virtualenv dir      (default ./.venv, git-ignored)
 #   MUI_BACKEND       qt, gtk, ncurses or web
 
 set -euo pipefail
@@ -27,8 +27,8 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANATOOLS_SRC="${MANATOOLS_SRC:-$HOME/Workspace/python-manatools}"
 MANATOOLS_BRANCH="${MANATOOLS_BRANCH:-main}"
-MANATOOLS_DIR="${MANATOOLS_DIR:-${TMPDIR:-/tmp}/espedy-manatools-$USER}"
-VENV="${ESPEDY_VENV:-$REPO/.venv}"
+MANATOOLS_DIR="${MANATOOLS_DIR:-${TMPDIR:-/tmp}/cyletter-manatools-$USER}"
+VENV="${CYLETTER_VENV:-$REPO/.venv}"
 
 say() { printf 'run.sh: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -86,7 +86,7 @@ setup() {
     ensure_venv
     # PYTHONPATH wins over the packaged python3-manatools in system site-packages.
     export PYTHONPATH="$MANATOOLS_DIR:$REPO${PYTHONPATH:+:$PYTHONPATH}"
-    export ESPEDY_MANATOOLS_PATH="$MANATOOLS_DIR"
+    export CYLETTER_MANATOOLS_PATH="$MANATOOLS_DIR"
     cd "$REPO"
 }
 
@@ -107,24 +107,24 @@ case "$cmd" in
         ;;
     demo)
         setup
-        export ESPEDY_HOME="${ESPEDY_HOME:-/tmp/espedy-demo}"
-        export ESPEDY_PASSPHRASE="${ESPEDY_PASSPHRASE:-demo}"
-        [ -f "$ESPEDY_HOME/profile.espedy" ] || "$VENV/bin/python" tools/make_demo_profile.py
-        exec "$VENV/bin/python" -m espedy gui "$@"
+        export CYLETTER_HOME="${CYLETTER_HOME:-/tmp/cyletter-demo}"
+        export CYLETTER_PASSPHRASE="${CYLETTER_PASSPHRASE:-demo}"
+        [ -f "$CYLETTER_HOME/profile.cyletter" ] || "$VENV/bin/python" tools/make_demo_profile.py
+        exec "$VENV/bin/python" -m cyletter gui "$@"
         ;;
     gui)
         setup
         archive="$("$VENV/bin/python" -c \
-            'from espedy.app.config import Paths; print(Paths.default().archive)')"
+            'from cyletter.app.config import Paths; print(Paths.default().archive)')"
         if [ ! -f "$archive" ]; then
             say "no profile yet at $archive: creating it (choose the archive passphrase)"
-            "$VENV/bin/python" -m espedy init
+            "$VENV/bin/python" -m cyletter init
             say "then add your mail account in the GUI: File > Add account..."
         fi
-        exec "$VENV/bin/python" -m espedy gui "$@"
+        exec "$VENV/bin/python" -m cyletter gui "$@"
         ;;
     *)
         setup
-        exec "$VENV/bin/python" -m espedy "$cmd" "$@"
+        exec "$VENV/bin/python" -m cyletter "$cmd" "$@"
         ;;
 esac

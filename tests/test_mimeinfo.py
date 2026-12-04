@@ -8,7 +8,7 @@ from email.message import EmailMessage
 
 import pytest
 
-from espedy.core.store.mimeinfo import parse_info
+from cyletter.core.store.mimeinfo import parse_info
 from tests._mimeinfo_reference import parse_info as reference
 
 

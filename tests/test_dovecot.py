@@ -6,9 +6,9 @@ import ssl
 
 import pytest
 
-from espedy.core.imap import ImapClient, ImapError, InsecureConnection
-from espedy.core.store import Archive, kdf
-from espedy.core.sync import actions, sync_account
+from cyletter.core.imap import ImapClient, ImapError, InsecureConnection
+from cyletter.core.store import Archive, kdf
+from cyletter.core.sync import actions, sync_account
 from tests import dovecot_harness
 
 pytestmark = pytest.mark.skipif(not dovecot_harness.available(),
@@ -119,7 +119,7 @@ def test_initial_sync_roundtrip_and_special_folders(dovecot, tmp_path):
     raw.logout()
 
     async def main():
-        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        arch = Archive.create(tmp_path / "a.cyletter", "pw")
         acc = arch.add_account("dv", "imap")
         c = await login(dovecot)
         report = await sync_account(arch, acc, c, batch=7, window=None)
@@ -144,7 +144,7 @@ def test_incremental_sync_flags_expunge_new(dovecot, tmp_path):
     raw.logout()
 
     async def main():
-        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        arch = Archive.create(tmp_path / "a.cyletter", "pw")
         acc = arch.add_account("dv", "imap")
         c = await login(dovecot)
         print("QRESYNC advertised:", "QRESYNC" in c.capabilities,
@@ -191,7 +191,7 @@ def test_push_flags_move_delete(dovecot, tmp_path):
     raw.logout()
 
     async def main():
-        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        arch = Archive.create(tmp_path / "a.cyletter", "pw")
         acc = arch.add_account("dv", "imap")
         c = await login(dovecot)
         await sync_account(arch, acc, c)

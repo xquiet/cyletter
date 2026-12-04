@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Create a throwaway espedy profile with sample mail, for screenshots and manual tests.
+"""Create a throwaway cyletter profile with sample mail, for screenshots and manual tests.
 
-    ESPEDY_HOME=/tmp/espedy-demo ESPEDY_PASSPHRASE=demo python3 tools/make_demo_profile.py
-    ESPEDY_HOME=/tmp/espedy-demo ESPEDY_PASSPHRASE=demo python3 -m espedy gui
+    CYLETTER_HOME=/tmp/cyletter-demo CYLETTER_PASSPHRASE=demo python3 tools/make_demo_profile.py
+    CYLETTER_HOME=/tmp/cyletter-demo CYLETTER_PASSPHRASE=demo python3 -m cyletter gui
 """
 
 import base64
@@ -18,8 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from espedy.app.config import AccountConfig, Paths, save_accounts  # noqa: E402
-from espedy.core.store import Archive  # noqa: E402
+from cyletter.app.config import AccountConfig, Paths, save_accounts  # noqa: E402
+from cyletter.core.store import Archive  # noqa: E402
 
 
 def png(w, h, pixel):
@@ -73,7 +73,7 @@ def main():
     paths.archive.parent.mkdir(parents=True, exist_ok=True)
     if paths.archive.exists():
         sys.exit("refusing to overwrite %s" % paths.archive)
-    pw = os.environ.get("ESPEDY_PASSPHRASE", "demo")
+    pw = os.environ.get("CYLETTER_PASSPHRASE", "demo")
     with Archive.create(paths.archive, pw, name="demo") as a:
         acc = a.add_account("home", "imap")
         inbox = a.add_folder(acc, "INBOX", special_use="inbox", remote_name="INBOX")

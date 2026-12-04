@@ -3,8 +3,8 @@ import threading
 
 import pytest
 
-from espedy.app.viewmodel import LIST_LIMIT, MailViewModel, SyncRunner
-from espedy.core.store import Archive, kdf
+from cyletter.app.viewmodel import LIST_LIMIT, MailViewModel, SyncRunner
+from cyletter.core.store import Archive, kdf
 
 
 def mail(n):
@@ -15,7 +15,7 @@ def mail(n):
 @pytest.fixture
 def vm(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
-    a = Archive.create(tmp_path / "a.espedy", "pw")
+    a = Archive.create(tmp_path / "a.cyletter", "pw")
     acc = a.add_account("home", "imap")
     work = a.add_folder(acc, "Work")
     proj = a.add_folder(acc, "Projects", parent_id=work)
@@ -70,7 +70,7 @@ def test_has_older_follows_the_fetch_floor(vm):
 
 def test_list_is_capped(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
-    with Archive.create(tmp_path / "b.espedy", "pw") as a:
+    with Archive.create(tmp_path / "b.cyletter", "pw") as a:
         acc = a.add_account("x", "local")
         f = a.add_folder(acc, "Big")
         with a.transaction():
@@ -120,7 +120,7 @@ def test_sync_runner_reports_error_and_success():
 
 
 def test_headers_are_escaped_inside_the_view(vm):
-    from espedy.core.mime import render_message
+    from cyletter.core.mime import render_message
     r = render_message(b"From: <b>Boss</b> <ceo@x.org>\r\nTo: a@x.org\r\n"
                        b"Subject: <img src=x onerror=alert(1)>\x1b]0;pwn\x07\r\n\r\nhi")
     doc = vm.headers_html(r)
@@ -131,7 +131,7 @@ def test_headers_are_escaped_inside_the_view(vm):
 def test_mail_css_cannot_reach_the_header_block(vm):
     """Headers and body are separate documents: a style rule or an overlay
     in the mail has no header block to hide or to cover."""
-    from espedy.core.mime import render_message
+    from cyletter.core.mime import render_message
     r = render_message(
         b"From: Mallory <m@evil.example>\r\nTo: a@x.org\r\nSubject: s\r\n"
         b"Content-Type: text/html\r\n\r\n"
@@ -146,8 +146,8 @@ def test_mail_css_cannot_reach_the_header_block(vm):
 
 
 def test_outbox_hold_release_and_cancel(vm, monkeypatch):
-    from espedy.app import viewmodel
-    from espedy.core.mime import Draft
+    from cyletter.app import viewmodel
+    from cyletter.core.mime import Draft
     monkeypatch.setattr(viewmodel.time, "time", lambda: 1000.0)
     draft = Draft(from_addr="me@x.org", to=["bob@x.org"], subject="<b>held</b>",
                   body="x")
@@ -232,8 +232,8 @@ def test_edit_a_draft(vm):
 
 
 def test_save_draft_through_the_view_model(vm):
-    from espedy.core.mime import ComposeError, Draft
-    from espedy.core.sync.actions import ActionError
+    from cyletter.core.mime import ComposeError, Draft
+    from cyletter.core.sync.actions import ActionError
     a = vm.archive
     d = Draft(from_addr="me@x.org", subject="wip", body="half")
     with pytest.raises(ActionError):            # no Drafts folder yet
@@ -250,7 +250,7 @@ def test_save_draft_through_the_view_model(vm):
 
 
 def test_list_shows_the_address_beside_a_name_that_looks_like_one():
-    from espedy.app.viewmodel import _sender_shown
+    from cyletter.app.viewmodel import _sender_shown
     assert _sender_shown("Ada <ada@x.org>") == "Ada"
     assert _sender_shown("ada@x.org") == "ada@x.org"
     assert _sender_shown('"security@bank.example" <x@evil.example>') == \
@@ -259,7 +259,7 @@ def test_list_shows_the_address_beside_a_name_that_looks_like_one():
 
 
 def test_risky_attachment_is_marked_before_its_name(vm):
-    from espedy.core.mime import render_message
+    from cyletter.core.mime import render_message
     r = render_message(
         b"From: a@x.org\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
         b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n"
@@ -274,7 +274,7 @@ def test_risky_attachment_is_marked_before_its_name(vm):
 
 
 def test_delete_is_final_only_without_a_way_back(tmp_path):
-    with Archive.create(tmp_path / "d.espedy", "pw") as a:
+    with Archive.create(tmp_path / "d.cyletter", "pw") as a:
         acc = a.add_account("srv", "imap")
         inbox = a.add_folder(acc, "INBOX", remote_name="INBOX")
         loc = a.add_folder(a.add_account("Mine", "local"), "Kept")
@@ -290,15 +290,15 @@ def test_delete_is_final_only_without_a_way_back(tmp_path):
 
 
 def test_new_passphrase_must_be_given_twice_alike():
-    from espedy.app.viewmodel import new_passphrase_problem
+    from cyletter.app.viewmodel import new_passphrase_problem
     assert "Enter" in new_passphrase_problem("", "")
     assert "differ" in new_passphrase_problem("correct horse", "correct horsf")
     assert new_passphrase_problem("correct horse", "correct horse") is None
 
 
 def test_outbox_message_can_be_taken_back_for_editing(vm, monkeypatch):
-    from espedy.app import viewmodel
-    from espedy.core.mime import Draft
+    from cyletter.app import viewmodel
+    from cyletter.core.mime import Draft
     monkeypatch.setattr(viewmodel.time, "time", lambda: 1000.0)
     oid = vm.queue_draft(Draft(from_addr="Me <me@x.org>", to=["Bob <bob@x.org>"],
                                cc=["cy@x.org"], bcc=["hid@x.org"],
@@ -329,8 +329,8 @@ def test_outbox_message_can_be_taken_back_for_editing(vm, monkeypatch):
 
 
 def test_sync_report_puts_problems_first_and_escapes(vm):
-    lines = ["12:00:00 INFO    espedy.app: sync started",
-             "12:00:01 WARNING espedy.core.sync.push: change 1 <b>dropped</b>"]
+    lines = ["12:00:00 INFO    cyletter.app: sync started",
+             "12:00:01 WARNING cyletter.core.sync.push: change 1 <b>dropped</b>"]
     doc = vm.report_html(lines, lines[1:])
     assert doc.index("Problems (1)") < doc.index("Everything the last run logged")
     assert "<b>dropped" not in doc and doc.count("&lt;b&gt;dropped") == 2
@@ -338,7 +338,7 @@ def test_sync_report_puts_problems_first_and_escapes(vm):
 
 
 def test_remote_content_can_be_allowed_per_sender(vm):
-    from espedy.core.mime import render_message
+    from cyletter.core.mime import render_message
 
     def msg(sender):
         return render_message(b"From: " + sender + b"\r\nSubject: s\r\n\r\nx")
@@ -379,8 +379,8 @@ def test_search_gives_list_rows_newest_first(vm, monkeypatch):
 
 
 def test_opened_message_is_parsed_once_for_a_reply(vm, monkeypatch):
-    from espedy.app import viewmodel
-    from espedy.app.config import AccountConfig
+    from cyletter.app import viewmodel
+    from cyletter.app.config import AccountConfig
     calls = []
     real = viewmodel.render_message
 

@@ -4,10 +4,10 @@ import threading
 
 import pytest
 
-from espedy.app import cli
-from espedy.app.config import AccountConfig, ConfigError, Paths, dumps, load_accounts
-from espedy.app.secrets import KeyringStore, MemoryStore, SecretError
-from espedy.core.store import kdf
+from cyletter.app import cli
+from cyletter.app.config import AccountConfig, ConfigError, Paths, dumps, load_accounts
+from cyletter.app.secrets import KeyringStore, MemoryStore, SecretError
+from cyletter.core.store import kdf
 from tests.fakeimap import FakeImapServer, make_tls_contexts
 from tests.fakesmtp import FakeSmtpServer
 
@@ -58,10 +58,10 @@ class ServerThread:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    monkeypatch.setenv("ESPEDY_HOME", str(home))
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
-    monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "secret")
-    monkeypatch.delenv("ESPEDY_CAFILE", raising=False)
+    monkeypatch.setenv("CYLETTER_HOME", str(home))
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw")
+    monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "secret")
+    monkeypatch.delenv("CYLETTER_CAFILE", raising=False)
     lines = []
 
     def run(*argv, secrets=None):
@@ -74,7 +74,7 @@ def test_end_to_end(tmp_path, env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.deliver("INBOX", MAIL)
         assert run("init", secrets=secrets) == 0
         assert run("account", "add", "home", "--host", "127.0.0.1",
@@ -109,7 +109,7 @@ def test_end_to_end(tmp_path, env, monkeypatch, capsys):
 
         lines.clear()
         assert run("read", "1", secrets=secrets) == 0
-        assert any("waiting for 'espedy sync'" in l for l in lines)
+        assert any("waiting for 'cyletter sync'" in l for l in lines)
         lines.clear()
         assert run("sync", secrets=secrets) == 0
         assert any("pushed 1 change" in l for l in lines)
@@ -123,7 +123,7 @@ def test_end_to_end(tmp_path, env, monkeypatch, capsys):
         assert any("INBOX" in l and "+1" in l for l in lines)
 
     # raw archive file leaks nothing
-    blob = (home / "profile.espedy").read_bytes()
+    blob = (home / "profile.cyletter").read_bytes()
     assert b"wumpus" not in blob and b"SQLite" not in blob
 
 
@@ -132,7 +132,7 @@ def test_first_sync_takes_the_newest_then_older_on_request(tmp_path, env,
     run, lines, _home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         for n in range(cli.WINDOW + 3):
             server.deliver("INBOX", MAIL.replace(b"<1@", b"<%d@" % n))
         assert run("init", secrets=secrets) == 0
@@ -144,7 +144,7 @@ def test_first_sync_takes_the_newest_then_older_on_request(tmp_path, env,
         assert any("INBOX" in l and "+%d " % cli.WINDOW in l for l in lines)
         lines.clear()
         assert run("list", "INBOX", secrets=secrets) == 0
-        assert "espedy older INBOX" in lines[-1]
+        assert "cyletter older INBOX" in lines[-1]
         lines.clear()
         assert run("older", "INBOX", "-n", "2", secrets=secrets) == 0
         assert "2 older message(s); more on the server" in lines[-1]
@@ -164,14 +164,14 @@ def test_errors_return_nonzero(tmp_path, env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()
     assert run("folders", secrets=secrets) == 1                 # no archive
-    assert "espedy init" in capsys.readouterr().err
+    assert "cyletter init" in capsys.readouterr().err
     assert run("sync", secrets=secrets) == 1                    # no accounts
     assert run("init", secrets=secrets) == 0
     assert run("init", secrets=secrets) == 1                    # already there
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "wrong")
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "wrong")
     assert run("folders", secrets=secrets) == 1
     assert "wrong passphrase" in capsys.readouterr().err
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw")
     assert run("sync", "nope", secrets=secrets) == 1
     assert run("show", "99", secrets=secrets) == 1
 
@@ -203,7 +203,7 @@ def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.deliver("INBOX", MAIL)
         assert run("init", secrets=secrets) == 0
         # without sender settings composing is refused
@@ -217,7 +217,7 @@ def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
     import shutil
     shutil.rmtree(home)
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.deliver("INBOX", MAIL)
         assert run("init", secrets=secrets) == 0
         assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
@@ -270,8 +270,8 @@ def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
         failed_id = lines[0].split()[0].lstrip("#")
         # retry is for failed mail only: a row SMTP already took ("sent", it
         # waits for its Sent copy) must never be queued again
-        from espedy.core.store import Archive
-        archive_file = next(home.rglob("*.espedy"))
+        from cyletter.core.store import Archive
+        archive_file = next(home.rglob("*.cyletter"))
         with Archive.open(archive_file, "archive-pw") as arch:
             arch.outbox_update(int(failed_id), state="sent")
         assert run("outbox", "retry", failed_id, secrets=secrets) == 1
@@ -286,7 +286,7 @@ def test_compose_send_reply_end_to_end(tmp_path, env, monkeypatch, capsys):
 
 def test_attachments_list_and_save(tmp_path, env, capsys):
     from email.message import EmailMessage
-    from espedy.core.store import Archive
+    from cyletter.core.store import Archive
     run, lines, home = env
     secrets = MemoryStore()
     assert run("init", secrets=secrets) == 0
@@ -297,7 +297,7 @@ def test_attachments_list_and_save(tmp_path, env, capsys):
                      filename="../../a.pdf")
     m.add_attachment(b"MZ", maintype="application", subtype="octet-stream",
                      filename="setup.exe")
-    with Archive.open(home / "profile.espedy", "archive-pw") as a:
+    with Archive.open(home / "profile.cyletter", "archive-pw") as a:
         acc = a.add_account("x", "local")
         a.add_message(a.add_folder(acc, "In"), m.as_bytes())
     lines.clear()
@@ -315,7 +315,7 @@ def test_attachments_list_and_save(tmp_path, env, capsys):
 
 def test_terminal_escape_sequences_never_reach_the_terminal(tmp_path, env, capsys):
     from email.message import EmailMessage
-    from espedy.core.store import Archive
+    from cyletter.core.store import Archive
     run, lines, home = env
     secrets = MemoryStore()
     assert run("init", secrets=secrets) == 0
@@ -325,7 +325,7 @@ def test_terminal_escape_sequences_never_reach_the_terminal(tmp_path, env, capsy
     m.set_content("body \x1b[31mred\x1b[0m \x9b2J text")
     m.add_attachment(b"x", maintype="application", subtype="pdf",
                      filename="a\x1b]0;t\x07.pdf")
-    with Archive.open(home / "profile.espedy", "archive-pw") as a:
+    with Archive.open(home / "profile.cyletter", "archive-pw") as a:
         acc = a.add_account("x\x1b[1m", "local")
         a.add_message(a.add_folder(acc, "F\x1b[5m"), m.as_bytes())
     for argv in (("folders",), ("list", "1"), ("show", "1"), ("attachments", "1"),
@@ -340,8 +340,8 @@ def test_wrong_password_is_never_printed(tmp_path, env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
-        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "hunter2-wrong-password")
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "hunter2-wrong-password")
         assert run("init", secrets=secrets) == 0
         assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
                    "--port", str(server.srv.port), secrets=secrets) == 0
@@ -352,7 +352,7 @@ def test_wrong_password_is_never_printed(tmp_path, env, monkeypatch, capsys):
 
 
 def test_settings_survive_account_changes_and_reject_bad_values(tmp_path):
-    from espedy.app.config import (Preferences, load_preferences, save_accounts,
+    from cyletter.app.config import (Preferences, load_preferences, save_accounts,
                                    save_preferences)
     path = tmp_path / "c.toml"
     assert load_preferences(path) == Preferences()           # no file: defaults
@@ -378,7 +378,7 @@ def test_delayed_sending(tmp_path, env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         assert run("init", secrets=secrets) == 0
         assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
                    "--port", str(server.srv.port), "--email", "ada@x.org",
@@ -465,7 +465,7 @@ def test_keyring_skips_a_broken_backend():
     store = KeyringStore(FakeChain(broken, good))
     assert store.get("archive") is None
     store.set("archive", "pw")
-    assert good.d == {("espedy", "archive"): "pw"}
+    assert good.d == {("cyletter", "archive"): "pw"}
     assert store.get("archive") == "pw"
     store.delete("archive")
     assert store.get("archive") is None
@@ -509,8 +509,8 @@ def test_account_added_again_keeps_its_archive_row(env):
     assert run(*add, secrets=secrets) == 0
     (home / "config.toml").write_text("")           # removed by hand
     assert run(*add, secrets=secrets) == 0
-    from espedy.core.store import Archive
-    with Archive.open(next(home.rglob("*.espedy")), "archive-pw") as arch:
+    from cyletter.core.store import Archive
+    with Archive.open(next(home.rglob("*.cyletter")), "archive-pw") as arch:
         assert [n for _i, n, _k in arch.accounts()].count("home") == 1
 
 
@@ -536,7 +536,7 @@ def test_sync_settings_and_quick_sync(tmp_path, env, monkeypatch):
     run, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.srv.box("Other")
         server.deliver("INBOX", MAIL)
         assert run("init", secrets=secrets) == 0
@@ -584,7 +584,7 @@ def test_cli_says_what_is_wrong_or_empty(tmp_path, env, capsys):
     lines.clear()
     assert run("list", "inbox", secrets=secrets) == 0       # one match ignoring case
     assert run("list", "WORK", secrets=secrets) == 1        # two: not guessed
-    assert "espedy folders" in capsys.readouterr().err
+    assert "cyletter folders" in capsys.readouterr().err
     assert run("outbox", "send-now", secrets=secrets) == 1
     assert "needs the number" in capsys.readouterr().err
     for command, said in ((("outbox",), "the outbox is empty"),
@@ -593,24 +593,24 @@ def test_cli_says_what_is_wrong_or_empty(tmp_path, env, capsys):
         lines.clear()
         assert run(*command, secrets=secrets) == 0
         assert said in lines[0], lines
-    assert run("local", "inspect", str(tmp_path / "missing.espedy"),
+    assert run("local", "inspect", str(tmp_path / "missing.cyletter"),
                secrets=secrets) == 1
     assert "no such archive file" in capsys.readouterr().err
     with pytest.raises(SystemExit) as stop:
         run("--version")
-    assert stop.value.code == 0 and "espedy 0." in capsys.readouterr().out
+    assert stop.value.code == 0 and "cyletter 0." in capsys.readouterr().out
 
 
 def test_no_terminal_for_a_prompt_is_a_clear_error(env, monkeypatch, capsys):
     run, lines, home = env
-    monkeypatch.delenv("ESPEDY_PASSPHRASE")
+    monkeypatch.delenv("CYLETTER_PASSPHRASE")
 
     def no_terminal(_text):
         raise EOFError
     assert cli.main(["init"], paths=Paths.default(), secrets=MemoryStore(),
                     prompt=no_terminal, out=lines.append) == 1
     err = capsys.readouterr().err
-    assert "no terminal" in err and "ESPEDY_PASSPHRASE" in err
+    assert "no terminal" in err and "CYLETTER_PASSPHRASE" in err
     assert "internal error" not in err
 
 
@@ -626,7 +626,7 @@ def test_connection_errors_are_explained(env, capsys):
     cert.verify_message = "self-signed certificate"
     said = explain(cert, "mail.x.org")
     assert "did not prove its identity (self-signed certificate)" in said
-    assert "sent no password" in said and "ESPEDY_CAFILE" in said
+    assert "sent no password" in said and "CYLETTER_CAFILE" in said
     assert explain(ValueError("x"), "h") is None
     # end to end: nobody listens on port 1
     run, lines, home = env
@@ -645,7 +645,7 @@ def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.deliver("INBOX", MAIL)
         assert run("init", secrets=secrets) == 0
         assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
@@ -653,19 +653,19 @@ def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
         assert run("sync", secrets=secrets) == 0
 
         # a new password is tried on the server before it is stored
-        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "typo")
+        monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "typo")
         assert run("account", "password", "home", secrets=secrets) == 1
         assert "refused this password" in capsys.readouterr().err
         assert secrets.get("imap:home") == "secret"
         server.srv.users["ada"] = "new-pw"              # changed on the server
         assert run("sync", secrets=secrets) == 1
-        assert "espedy account password home" in capsys.readouterr().err
-        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "new-pw")
+        assert "cyletter account password home" in capsys.readouterr().err
+        monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "new-pw")
         assert run("account", "password", "home", secrets=secrets) == 0
         assert secrets.get("imap:home") == "new-pw"
         assert run("sync", secrets=secrets) == 0
         assert run("account", "password", "nobody", secrets=secrets) == 1
-        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "unchecked")
+        monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "unchecked")
         assert run("account", "password", "home", "--no-check", secrets=secrets) == 0
         assert secrets.get("imap:home") == "unchecked"
         secrets.set("imap:home", "new-pw")
@@ -694,7 +694,7 @@ def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
         server.smtp.users["ada"] = "new-pw"
         assert asyncio.run(app.check_account(acc, "new-pw"))
         del server.smtp.users["ada"]
-        monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "new-pw")
+        monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "new-pw")
         assert run("account", "password", "home", secrets=secrets) == 0
 
         # remove: unsent mail is not thrown away silently
@@ -709,8 +709,8 @@ def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
         assert any("1 unsent message" in l for l in lines), lines
         assert load_accounts(home / "config.toml") == []
         assert secrets.get("imap:home") is None
-        from espedy.core.store import Archive
-        with Archive.open(next(home.rglob("*.espedy")), "archive-pw") as arch:
+        from cyletter.core.store import Archive
+        with Archive.open(next(home.rglob("*.cyletter")), "archive-pw") as arch:
             assert arch.find_account("home") is None and arch.outbox_items() == []
         assert len(server.srv.boxes["INBOX"].msgs) == 1     # the server keeps its mail
         assert run("account", "remove", "home", secrets=secrets) == 1
@@ -719,11 +719,11 @@ def test_account_password_edit_and_remove(tmp_path, env, monkeypatch, capsys):
 def test_window_syncs_reuse_the_imap_connection(tmp_path, env, monkeypatch):
     """The window syncs after every action; on one long-lived loop the
     connection of an account is kept instead of signing in each time."""
-    from espedy.app.viewmodel import LoopThread
+    from cyletter.app.viewmodel import LoopThread
     run, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.deliver("INBOX", MAIL)
         assert run("init", secrets=secrets) == 0
         assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
@@ -804,13 +804,13 @@ def test_one_sync_of_a_profile_at_a_time(env, capsys):
     assert run("init", secrets=secrets) == 0
     assert run("account", "add", "home", "--host", "127.0.0.1", "--user", "ada",
                "--port", "1", secrets=secrets) == 0
-    lock = str(next(home.rglob("*.espedy"))) + ".lock"
+    lock = str(next(home.rglob("*.cyletter"))) + ".lock"
     fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)                  # "another espedy" syncs
+    fcntl.flock(fd, fcntl.LOCK_EX)                  # "another cyletter" syncs
     try:
         capsys.readouterr()
         assert run("sync", secrets=secrets) == 1
-        assert "another espedy is syncing" in capsys.readouterr().err
+        assert "another cyletter is syncing" in capsys.readouterr().err
     finally:
         os.close(fd)
     assert run("sync", secrets=secrets) == 1        # free again: now it tries

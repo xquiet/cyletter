@@ -1,4 +1,4 @@
-# espedy — stack evaluation (draft 0.1, 2026-10-17)
+# cyletter — stack evaluation (draft 0.1, 2026-10-17)
 
 Inputs: HTML view is default (Outlook/eM Client/Eudora style); security and
 encryption from day one; targets Linux + FreeBSD + Windows; Postfix/Dovecot
@@ -53,7 +53,7 @@ free first-class web view either.
   protocols. Slow in part because UI and core share one runtime.
 
 Takeaway: none of them is a clean "headless core + thin GUI" model we can
-copy. For espedy that split is a design choice, justified by testability,
+copy. For cyletter that split is a design choice, justified by testability,
 curses/TUI frontend, and future language swaps, not by industry precedent.
 
 ## 3. Candidates
@@ -122,7 +122,7 @@ curses/TUI frontend, and future language swaps, not by industry precedent.
 
 ## 5. Recommendation
 
-1. Build `espedy.core` as a pure library with a stable, narrow API
+1. Build `cyletter.core` as a pure library with a stable, narrow API
    (async, no GUI imports). It is the asset that survives any frontend choice.
 2. First frontend: **Qt via PySide6** (candidate B), written so that the
    screens are thin. Add the manatools frontend (candidate A) as a second
@@ -176,7 +176,7 @@ The in-progress web backend changes the HTML-view problem:
   served by the backend itself, no Chromium embedded in the app. Works the
   same in any browser; remote content blocked server-side by the CSP and by
   our sanitiser, `cid:` rewritten to local URLs.
-- Gives espedy a second delivery mode: local app (Qt) and a localhost web UI
+- Gives cyletter a second delivery mode: local app (Qt) and a localhost web UI
   from the same widgets.
 - Qt backend still needs a view widget: `QtWebEngine` (packaged:
   `python3-qt6-webengine`) with JS off, or fall back to `QTextBrowser`.
@@ -199,6 +199,6 @@ backend work.
   encrypted DB and FTS5 is compiled in.
 - S4 Dovecot: sync 100k messages with own IMAP client incl. QRESYNC. Needs a
   Dovecot test instance (author has `~/Workspace/mailserver`).
-- S6 (done in manatools; espedy to re-run with real mail corpus) `YHtmlView` on web + Qt backends with hostile samples
+- S6 (done in manatools; cyletter to re-run with real mail corpus) `YHtmlView` on web + Qt backends with hostile samples
   (script, remote img, CSS exfil, `javascript:` links, giant tables).
 - S1/S3/S5 (FreeBSD/Windows/Avalonia): parked.

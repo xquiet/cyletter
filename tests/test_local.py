@@ -5,12 +5,12 @@ import stat
 
 import pytest
 
-from espedy.app import cli
-from espedy.app.config import Paths
-from espedy.app.viewmodel import MailViewModel
-from espedy.core.store import (Archive, LocalArchiveError, WeakPassphrase,
+from cyletter.app import cli
+from cyletter.app.config import Paths
+from cyletter.app.viewmodel import MailViewModel
+from cyletter.core.store import (Archive, LocalArchiveError, WeakPassphrase,
                                WrongPassphrase, kdf, local)
-from espedy.core.sync import ActionError, actions
+from cyletter.core.sync import ActionError, actions
 
 GOOD = "correct horse battery"
 
@@ -27,7 +27,7 @@ def cheap_kdf(monkeypatch):
 
 @pytest.fixture
 def arch(tmp_path):
-    with Archive.create(tmp_path / "a.espedy", "pw") as a:
+    with Archive.create(tmp_path / "a.cyletter", "pw") as a:
         yield a
 
 
@@ -89,7 +89,7 @@ def test_folders_only_in_local_archives(arch):
     with pytest.raises(LocalArchiveError):
         local.add_folder(arch, keep, "New", parent_id=inbox)
     with pytest.raises(LocalArchiveError):
-        local.export(arch, srv, arch.path.parent / "srv.espedy", GOOD)
+        local.export(arch, srv, arch.path.parent / "srv.cyletter", GOOD)
     with pytest.raises(LocalArchiveError):
         local.find(arch, "srv")
 
@@ -162,7 +162,7 @@ def test_view_model_tree_and_targets(arch):
                                   "abababababababab", "Keep Archive", None])
 def test_export_refuses_a_weak_passphrase(arch, tmp_path, weak):
     keep = local.create(arch, "Keep Archive")
-    out = tmp_path / "out.espedy"
+    out = tmp_path / "out.cyletter"
     with pytest.raises(WeakPassphrase):
         local.export(arch, keep, out, weak)
     assert not out.exists()
@@ -178,13 +178,13 @@ def test_export_is_an_encrypted_archive_of_its_own(arch, tmp_path):
     big = b"Subject: SECRET-MARKER\r\n\r\n" + b"SECRET-MARKER line\r\n" * 200
     arch.add_message(arch.folder_child(keep, None, "Work"), big)
     arch.add_message(other, mail(9))
-    out = tmp_path / "keep.espedy"
+    out = tmp_path / "keep.cyletter"
     done = local.export(arch, keep, out, GOOD)
     assert (done.path, done.folders, done.messages) == (out, 3, 3)
     # private file, single file, no plain text inside
     assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir()
-            if p.name.startswith("keep")] == ["keep.espedy"]
+            if p.name.startswith("keep")] == ["keep.cyletter"]
     data = out.read_bytes()
     assert b"SECRET-MARKER" not in data and b"SQLite format 3" not in data
     assert b"Invoices" not in data and b"msg 1" not in data
@@ -210,7 +210,7 @@ def test_export_is_an_encrypted_archive_of_its_own(arch, tmp_path):
 
 def test_export_never_replaces_a_file(arch, tmp_path):
     keep = local.create(arch, "Keep")
-    out = tmp_path / "there.espedy"
+    out = tmp_path / "there.cyletter"
     out.write_bytes(b"precious")
     with pytest.raises(LocalArchiveError):
         local.export(arch, keep, out, GOOD)
@@ -223,8 +223,8 @@ def test_failed_export_leaves_no_file(arch, tmp_path, monkeypatch):
     monkeypatch.setattr(Archive, "raw_message",
                         lambda self, mid: (_ for _ in ()).throw(OSError("disk")))
     with pytest.raises(OSError):
-        local.export(arch, keep, tmp_path / "x.espedy", GOOD)
-    assert not [p for p in tmp_path.iterdir() if p.name.startswith("x.espedy")]
+        local.export(arch, keep, tmp_path / "x.cyletter", GOOD)
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("x.cyletter")]
 
 
 def exported(arch, tmp_path, name="Keep"):
@@ -232,13 +232,13 @@ def exported(arch, tmp_path, name="Keep"):
     inv = local.add_path(arch, keep, "Work/Invoices")
     arch.add_message(inv, mail(1), flags="\\Seen")
     arch.add_message(inv, mail(2))
-    out = tmp_path / (name + ".espedy")
+    out = tmp_path / (name + ".cyletter")
     local.export(arch, keep, out, GOOD)
     return out
 
 
 def hostile_file(tmp_path, build):
-    path = tmp_path / "hostile.espedy"
+    path = tmp_path / "hostile.cyletter"
     with Archive.create(path, GOOD, role="user") as h:
         build(h)
     return path
@@ -410,13 +410,13 @@ def test_readonly_open_cannot_change_the_file(arch, tmp_path):
     with pytest.raises(WrongPassphrase):
         local.open_readonly(out, "pw")
     with pytest.raises(LocalArchiveError):
-        local.open_readonly(tmp_path / "missing.espedy", GOOD)
+        local.open_readonly(tmp_path / "missing.cyletter", GOOD)
 
 
 def test_readonly_open_refuses_another_format(arch, tmp_path, monkeypatch):
-    from espedy.core.store import ArchiveError, schema
+    from cyletter.core.store import ArchiveError, schema
     out = exported(arch, tmp_path)
-    # a later espedy whose format this file is not, and cannot be read as
+    # a later cyletter whose format this file is not, and cannot be read as
     monkeypatch.setattr(schema, "SCHEMA_VERSION", schema.SCHEMA_VERSION + 1)
     monkeypatch.setattr(schema, "READABLE_VERSIONS", (schema.SCHEMA_VERSION,))
     monkeypatch.setitem(schema.MIGRATIONS, schema.SCHEMA_VERSION - 1,
@@ -428,10 +428,10 @@ def test_readonly_open_refuses_another_format(arch, tmp_path, monkeypatch):
 
 
 def test_view_model_attached_file_is_read_only(arch, tmp_path):
-    from espedy.app.viewmodel import SLOT
+    from cyletter.app.viewmodel import SLOT
     out = exported(arch, tmp_path)
     before = out.read_bytes()
-    with Archive.create(tmp_path / "b.espedy", "other-pw") as b:
+    with Archive.create(tmp_path / "b.cyletter", "other-pw") as b:
         vm = MailViewModel(b)
         mine = vm.create_local_archive("Mine")
         box = vm.add_local_folder(vm.folder_tree()[0], "Box")
@@ -476,7 +476,7 @@ def test_view_model_attached_file_is_read_only(arch, tmp_path):
         with pytest.raises(ActionError):
             vm.copy(mid, srv)
         # a reply can quote it
-        from espedy.app.config import AccountConfig
+        from cyletter.app.config import AccountConfig
         cfg = AccountConfig("srv", "imap.x.org", "u", email="me@x.org")
         assert "msg 2" in vm.prepare_draft("reply", cfg, mid).subject
         vm.detach(slot)
@@ -488,7 +488,7 @@ def test_view_model_attached_file_is_read_only(arch, tmp_path):
         assert vm.attached == {} and mine
     assert out.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith("Keep")] == \
-        ["Keep.espedy"]
+        ["Keep.cyletter"]
 
 
 def test_attached_names_are_made_safe(arch, tmp_path):
@@ -509,7 +509,7 @@ def test_attached_names_are_made_safe(arch, tmp_path):
 def test_import_brings_an_export_back(arch, tmp_path):
     out = exported(arch, tmp_path)
     before = out.read_bytes()
-    with Archive.create(tmp_path / "b.espedy", "other-pw") as b:
+    with Archive.create(tmp_path / "b.cyletter", "other-pw") as b:
         (done,) = local.import_file(b, out, GOOD)
         assert (done.path, done.folders, done.messages) == ("Keep", 2, 2)
         (keep,) = [aid for aid, _n in local.local_archives(b)]
@@ -532,16 +532,16 @@ def test_import_brings_an_export_back(arch, tmp_path):
 
 def test_import_refusals_add_nothing(arch, tmp_path):
     out = exported(arch, tmp_path)
-    junk = tmp_path / "junk.espedy"
+    junk = tmp_path / "junk.cyletter"
     junk.write_bytes(os.urandom(4096))
-    tiny = tmp_path / "tiny.espedy"
+    tiny = tmp_path / "tiny.cyletter"
     tiny.write_bytes(b"x")
-    with Archive.create(tmp_path / "b.espedy", "other-pw") as b:
+    with Archive.create(tmp_path / "b.cyletter", "other-pw") as b:
         with pytest.raises(WrongPassphrase):
             local.import_file(b, out, "not the passphrase")
         with pytest.raises(WrongPassphrase):
             local.import_file(b, junk, GOOD)
-        for bad in (tiny, tmp_path / "missing.espedy", tmp_path, b.path):
+        for bad in (tiny, tmp_path / "missing.cyletter", tmp_path, b.path):
             with pytest.raises(LocalArchiveError.__mro__[1]):       # ArchiveError
                 local.import_file(b, bad, "other-pw")
         assert b.accounts() == []
@@ -575,7 +575,7 @@ def test_import_limits_depth_and_cleans_flags(arch, tmp_path):
     with pytest.raises(LocalArchiveError):
         local.import_file(arch, hostile_file(tmp_path, deep), GOOD)
     assert arch.accounts() == []
-    (tmp_path / "hostile.espedy").unlink()
+    (tmp_path / "hostile.cyletter").unlink()
 
     def flags(h):
         f = h.add_folder(h.add_account("Flags", "local"), "F")
@@ -592,8 +592,8 @@ def test_import_limits_depth_and_cleans_flags(arch, tmp_path):
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    monkeypatch.setenv("ESPEDY_HOME", str(home))
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
+    monkeypatch.setenv("CYLETTER_HOME", str(home))
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw")
     lines, answers = [], []
 
     def go(*argv):
@@ -610,7 +610,7 @@ def test_cli_local_archive_round_trip(run, tmp_path, capsys):
     assert run("local", "create", "bad/name") == 1
     assert run("local", "mkdir", "Keep", "Work/Invoices") == 0
     assert run("local", "mkdir", "Nope", "X") == 1
-    with Archive.open(run.home / "profile.espedy", "archive-pw") as a:
+    with Archive.open(run.home / "profile.cyletter", "archive-pw") as a:
         srv = a.add_account("srv", "imap")
         mid = a.add_message(a.add_folder(srv, "INBOX", remote_name="INBOX"),
                             mail(1), uid=1)
@@ -621,7 +621,7 @@ def test_cli_local_archive_round_trip(run, tmp_path, capsys):
     assert run("folders") == 0
     assert any("Keep/Work/Invoices  [1]" in line for line in run.lines)
 
-    out = tmp_path / "keep.espedy"
+    out = tmp_path / "keep.cyletter"
     run.answers[:] = ["weak"]
     assert run("local", "export", "Keep", str(out)) == 1 and not out.exists()
     run.answers[:] = [GOOD, GOOD + "x"]
@@ -645,7 +645,7 @@ def test_cli_local_archive_round_trip(run, tmp_path, capsys):
     assert run.lines[-1] == "imported Back: 2 folder(s), 1 message(s)"
     assert run("list", "Back/Work/Invoices") == 0 and "msg 1" in run.lines[-1]
     # the export passphrase is not in the log
-    log = (run.home / "logs" / "espedy.log").read_text()
+    log = (run.home / "logs" / "cyletter.log").read_text()
     assert GOOD not in log
     capsys.readouterr()
 
@@ -653,20 +653,20 @@ def test_cli_local_archive_round_trip(run, tmp_path, capsys):
 def test_cli_move_rename_delete_inspect(run, tmp_path):
     assert run("local", "create", "Keep") == 0
     assert run("local", "mkdir", "Keep", "Work/Old") == 0
-    with Archive.open(run.home / "profile.espedy", "archive-pw") as a:
+    with Archive.open(run.home / "profile.cyletter", "archive-pw") as a:
         srv = a.add_account("srv", "imap")
         mid = a.add_message(a.add_folder(srv, "INBOX", remote_name="INBOX"),
                             mail(1), uid=1)
     assert run("move", str(mid), "Keep/Work/Old") == 0
     assert "moved to the local archive; server copy deleted" in run.lines
-    assert run.lines[-1] == "1 change(s) waiting for 'espedy sync'"
+    assert run.lines[-1] == "1 change(s) waiting for 'cyletter sync'"
     assert run("local", "rename", "Keep", "Kept") == 0
     assert run("local", "rename", "Kept", "bad/name") == 1
     assert run("local", "rename", "Kept", "Done", "--folder", "Work/Old") == 0
     assert run("local", "rename", "Kept", "X", "--folder", "Work/Old") == 1   # gone
     assert run("list", "Kept/Work/Done") == 0 and "msg 1" in run.lines[-1]
 
-    out = tmp_path / "kept.espedy"
+    out = tmp_path / "kept.cyletter"
     run.answers[:] = [GOOD, GOOD]
     assert run("local", "export", "Kept", str(out)) == 0
     before = out.read_bytes()
@@ -695,8 +695,8 @@ def test_cli_move_rename_delete_inspect(run, tmp_path):
 
 
 def test_cli_account_cannot_take_a_local_archive_name(run):
-    from espedy.app.config import AccountConfig
-    from espedy.app.secrets import MemoryStore
+    from cyletter.app.config import AccountConfig
+    from cyletter.app.secrets import MemoryStore
     assert run("local", "create", "Keep") == 0
     app = cli.App(Paths.default(), MemoryStore())
     with pytest.raises(cli.CliError):
@@ -705,11 +705,11 @@ def test_cli_account_cannot_take_a_local_archive_name(run):
 
 
 def test_cli_import_cannot_take_an_account_name(run, tmp_path, arch):
-    from espedy.app.config import AccountConfig, save_accounts
+    from cyletter.app.config import AccountConfig, save_accounts
     out = exported(arch, tmp_path, "Home")
     save_accounts(Paths.default().config_file,
                   [AccountConfig("home", "imap.x.org", "u")])
     run.answers[:] = [GOOD]
     assert run("local", "import", str(out)) == 1
-    with Archive.open(run.home / "profile.espedy", "archive-pw") as a:
+    with Archive.open(run.home / "profile.cyletter", "archive-pw") as a:
         assert a.accounts() == []

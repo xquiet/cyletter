@@ -3,12 +3,12 @@ import asyncio
 
 import pytest
 
-from espedy.core.imap import ImapClient
-from espedy.core.mime import Draft, build_message
-from espedy.core.smtp import (InsecureSmtp, SmtpPermanent, SmtpSender,
+from cyletter.core.imap import ImapClient
+from cyletter.core.mime import Draft, build_message
+from cyletter.core.smtp import (InsecureSmtp, SmtpPermanent, SmtpSender,
                               SmtpTemporary, append_sent_copies, send_outbox)
-from espedy.core.store import Archive, kdf
-from espedy.core.sync import sync_account
+from cyletter.core.store import Archive, kdf
+from cyletter.core.sync import sync_account
 from tests.fakeimap import FakeImapServer, make_tls_contexts
 from tests.fakesmtp import FakeSmtpServer
 
@@ -105,7 +105,7 @@ def test_outbox_success_failure_and_deferral(tmp_path):
     async def main():
         s_ctx, c_ctx = make_tls_contexts(tmp_path)
         srv = await FakeSmtpServer(tls=s_ctx, reject_rcpt=["bad@x.org"]).start()
-        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        arch = Archive.create(tmp_path / "a.cyletter", "pw")
         acc = arch.add_account("home", "imap")
         for subject, to in (("good", "bob@x.org"), ("bad", "bad@x.org"),
                             ("good2", "cy@x.org")):
@@ -145,7 +145,7 @@ def test_sent_copy_appended_once_and_never_resent(tmp_path, sent):
         imap = await FakeImapServer().start()
         imap.box(sent)
         imap.attrs[sent] = "\\HasNoChildren \\Sent"
-        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        arch = Archive.create(tmp_path / "a.cyletter", "pw")
         acc = arch.add_account("home", "imap")
 
         async def connect():
@@ -192,7 +192,7 @@ def test_smtp_hostname_mismatch_is_rejected(tmp_path):
 @pytest.mark.parametrize("script_name", ["junk greeting", "hangup after DATA",
                                          "huge reply line", "stall"])
 def test_hostile_smtp_server_fails_cleanly(script_name):
-    from espedy.core.smtp import SmtpError
+    from cyletter.core.smtp import SmtpError
 
     async def handle(r, w):
         if script_name == "junk greeting":
@@ -237,7 +237,7 @@ def test_held_messages_wait_until_due(tmp_path):
     async def main():
         s_ctx, c_ctx = make_tls_contexts(tmp_path)
         srv = await FakeSmtpServer(tls=s_ctx).start()
-        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        arch = Archive.create(tmp_path / "a.cyletter", "pw")
         acc = arch.add_account("home", "imap")
         raw, frm, rcpts = msg("held")
         held = arch.queue_outgoing(acc, frm, rcpts, raw, "held", send_after=1000)
@@ -257,7 +257,7 @@ def test_held_messages_wait_until_due(tmp_path):
 
 
 def test_describe_wait():
-    from espedy.core.smtp import describe_wait
+    from cyletter.core.smtp import describe_wait
     assert [describe_wait(s) for s in (-5, 0, 59, 60, 61, 3600, 3661)] == \
         ["0 s", "0 s", "59 s", "1 min", "2 min", "1 h 0 min", "1 h 2 min"]
 
@@ -270,7 +270,7 @@ def test_message_cancelled_during_the_run_is_skipped(tmp_path):
         async def send(self, mail_from, rcpts, raw):
             Sender.sent += 1
             if Sender.sent == 1:            # the user cancels #2 from the GUI
-                with Archive.open(tmp_path / "a.espedy", "pw") as other:
+                with Archive.open(tmp_path / "a.cyletter", "pw") as other:
                     other.outbox_delete(ids[1])
             return {}
 
@@ -278,7 +278,7 @@ def test_message_cancelled_during_the_run_is_skipped(tmp_path):
         res = await send_outbox(arch, acc, Sender())
         assert res.sent == 2 and Sender.sent == 2
         assert arch.outbox_items(acc) == []
-    arch = Archive.create(tmp_path / "a.espedy", "pw")
+    arch = Archive.create(tmp_path / "a.cyletter", "pw")
     acc = arch.add_account("home", "imap")
     ids = [arch.queue_outgoing(acc, "me@x.org", ["a@x.org"], b"x", "s%d" % n)
            for n in range(3)]
@@ -328,7 +328,7 @@ def test_check_signs_in_and_sends_nothing(tmp_path):
 
 
 def outbox_of(tmp_path, n=1):
-    arch = Archive.create(tmp_path / "a.espedy", "pw")
+    arch = Archive.create(tmp_path / "a.cyletter", "pw")
     acc = arch.add_account("home", "imap")
     ids = [arch.queue_outgoing(acc, "me@x.org", ["a@x.org"], b"x", "s%d" % i)
            for i in range(n)]
@@ -343,7 +343,7 @@ def test_message_on_the_wire_cannot_be_cancelled(tmp_path):
 
     class Sender:
         async def send(self, mail_from, rcpts, raw):
-            with Archive.open(tmp_path / "a.espedy", "pw") as window:
+            with Archive.open(tmp_path / "a.cyletter", "pw") as window:
                 seen["state"] = window.outbox_items()[0]["state"]
                 seen["cancelled"] = window.outbox_drop_waiting(oid)
                 seen["held"] = window.outbox_hold(oid, 9e9)
@@ -362,7 +362,7 @@ def test_message_taken_back_before_its_turn_is_not_sent(tmp_path):
         async def send(self, mail_from, rcpts, raw):
             sent.append(1)
             if len(sent) == 1:          # the window edits #2, cancels #3
-                with Archive.open(tmp_path / "a.espedy", "pw") as window:
+                with Archive.open(tmp_path / "a.cyletter", "pw") as window:
                     assert window.outbox_hold(ids[1], 9e9)
                     assert window.outbox_drop_waiting(ids[2])
             return {}
@@ -389,7 +389,7 @@ def test_temporary_failure_gives_the_message_back(tmp_path):
 def test_interrupted_send_is_neither_repeated_nor_dropped(tmp_path):
     """Whether SMTP took a message when the run died is unknown: it is not
     sent again by itself (never twice) and not thrown away (never lost)."""
-    from espedy.core.smtp.outbox import INTERRUPTED
+    from cyletter.core.smtp.outbox import INTERRUPTED
     arch, acc, (oid,) = outbox_of(tmp_path)
 
     class Crash:
@@ -417,8 +417,8 @@ def test_interrupted_send_is_neither_repeated_nor_dropped(tmp_path):
 
 
 def test_outbox_table_of_format_4_is_migrated(tmp_path):
-    from espedy.core.store import schema
-    path = tmp_path / "a.espedy"
+    from cyletter.core.store import schema
+    path = tmp_path / "a.cyletter"
     arch, acc, ids = outbox_of(tmp_path, 2)
     arch.outbox_update(ids[1], state="failed", error="550 no")
     c = arch._conn

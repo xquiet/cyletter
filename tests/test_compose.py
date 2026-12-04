@@ -4,7 +4,7 @@ from email.parser import BytesParser
 
 import pytest
 
-from espedy.core.mime import (ComposeError, Draft, build_draft, build_message, make_edit,
+from cyletter.core.mime import (ComposeError, Draft, build_draft, build_message, make_edit,
                               make_forward,
                               make_reply, render_message)
 

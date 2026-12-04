@@ -1,14 +1,14 @@
 [tool.poetry]
-name = "espedy"
+name = "cyletter"
 version = "0.2.0.dev0"
 description = "A classic, security-oriented IMAP/SMTP mail client with an encrypted local archive"
 license = "GPL-3.0-or-later"
 readme = "README.md"
 authors = ["Matteo Pasotti <xquiet@coriolite.com>"]
-packages = [{ include = "espedy" }]
+packages = [{ include = "cyletter" }]
 
 [tool.poetry.scripts]
-espedy = "espedy.app.cli:main"
+cyletter = "cyletter.app.cli:main"
 
 [tool.poetry.dependencies]
 python = ">=3.11"

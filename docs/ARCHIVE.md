@@ -1,4 +1,4 @@
-# espedy local archive — design notes (draft 0.1)
+# cyletter local archive — design notes (draft 0.1)
 
 Status: discussion draft. Nothing decided.
 
@@ -13,7 +13,7 @@ inside, portable.
 What PST got wrong: opaque and proprietary, corruption-prone, 2 GB limit in
 old ANSI format, needs repair tool, unreadable without Outlook.
 
-espedy archive must keep the first list and fix the second.
+cyletter archive must keep the first list and fix the second.
 
 ## 2. Requirements
 
@@ -32,14 +32,14 @@ espedy archive must keep the first list and fix the second.
 9. **Mergeable/syncable**: IMAP state (UIDVALIDITY, UID, MODSEQ) stored per
    folder so server sync resumes after restart.
 10. **Multi-process safe enough**: single writer, readers allowed; second
-    espedy instance detects lock, no corruption.
+    cyletter instance detects lock, no corruption.
 11. **Optional encryption at rest** (v2).
 12. **Versioned**: format version + forward-compat rules + migration path.
 
 ## 3. Candidate designs
 
 ### A. SQLite database as container ("application file format")
-One `.espedy` file = SQLite DB. Tables: accounts, folders, messages
+One `.cyletter` file = SQLite DB. Tables: accounts, folders, messages
 (raw blob + parsed columns), attachments (dedup by hash), labels, threads,
 FTS5 virtual table, sync_state.
 - + Crash-safe (WAL/journal), atomic transactions, huge tooling, readable by
@@ -78,15 +78,15 @@ Immutable blobs appended to pack files, mutable metadata in small index DB.
 **A with spill-over of big blobs** (hybrid A+D-lite):
 
 ```
-mail.espedy              SQLite DB (WAL), schema versioned via user_version
-mail.espedy-blobs/       content-addressed files for objects > N MB (optional)
+mail.cyletter              SQLite DB (WAL), schema versioned via user_version
+mail.cyletter-blobs/       content-addressed files for objects > N MB (optional)
 ```
 
-- `PRAGMA application_id` set to an espedy magic, so `file(1)` recognises it.
+- `PRAGMA application_id` set to an cyletter magic, so `file(1)` recognises it.
 - Raw message stored as zstd-compressed blob (or plain, per setting) plus
   parsed header columns for list view.
-- FTS5 index in same DB, marked derived: `espedy reindex` rebuilds.
-- Export bundle: `.espedy` + blobs packed in one tar/zip for moving.
+- FTS5 index in same DB, marked derived: `cyletter reindex` rebuilds.
+- Export bundle: `.cyletter` + blobs packed in one tar/zip for moving.
 - Format spec lives in `docs/FORMAT.md`; tests include corruption/fuzz and
   crash-injection runs.
 - Why not C: SQLite already solved the hard part; our value is mail UX, not
@@ -133,7 +133,7 @@ mail.espedy-blobs/       content-addressed files for objects > N MB (optional)
 
 ### Implemented key handling (2026-10-18, deviates from draft above)
 
-First code (`espedy/core/store`) uses a **single file, no header/sidecar**:
+First code (`cyletter/core/store`) uses a **single file, no header/sidecar**:
 SQLCipher random salt (first 16 bytes of the file) + Argon2id(passphrase,
 salt) = raw 256-bit SQLCipher key. KDF parameters are versioned profiles in
 code (`kdf.KDF_PROFILES`, append-only; open tries each). Passphrase change is
@@ -149,7 +149,7 @@ the server sent.
 Schema versions: `PRAGMA user_version` (mirrored in `meta.format_version`).
 `Archive.open` upgrades an older file in place, one step at a time from
 `schema.MIGRATIONS`, inside one transaction, and refuses a file newer than the
-running espedy. Version 2 (2026-10-19) adds `outbox.send_after`, the time a
+running cyletter. Version 2 (2026-10-19) adds `outbox.send_after`, the time a
 held ("send later") message may go out; version 1 rows get 0, due at once.
 Version 3 (2026-10-22) adds `folder.fetch_floor`: a folder filled from empty
 gets only its newest 25 messages, and this is the lowest UID downloaded;
@@ -183,11 +183,11 @@ version 4 still open, and reads the bytes from where that format keeps them.
 
 Indexes added later (`schema.LATE_INDEXES`, so far `message(folder_id, flags)`
 for the unread counts) are not a new version: a writable open creates the
-missing ones, an older espedy ignores them.
+missing ones, an older cyletter ignores them.
 
 ### Local archives (2026-11-19, first step)
 
-Code: `espedy/core/store/local.py`. A local archive is an `account` row of
+Code: `cyletter/core/store/local.py`. A local archive is an `account` row of
 kind `local` in the profile archive, built with the same calls as the mirror
 of an IMAP account (`add_account`, `add_folder`, `add_message`). It shows in
 the folder tree beside the accounts, has nested folders, no sync fields, and
@@ -205,7 +205,7 @@ nothing in it is ever queued for a server.
   (the account's Trash when it has one, else expunge), queued in the same
   transaction. `actions.move_message` refuses it with `ServerRemovalNeeded`
   unless the caller passes `remove_from_server=True`: the GUI asks first, on
-  the command line typing `espedy move` is the confirmation.
+  the command line typing `cyletter move` is the confirmation.
 - **Rename and delete** (`local.rename`, `rename_folder`, `delete`,
   `delete_folder`): local archives and their folders only, never an account
   or a mirrored folder. Delete takes the subtree and its mail and cannot be
@@ -229,11 +229,11 @@ nothing in it is ever queued for a server.
   an archive file is opened with SQLite `mode=ro` plus `query_only`, so no
   call can change it, and one of another format version is refused, not
   upgraded. The GUI shows its accounts in the tree as `name [read-only]`
-  until the file is closed or espedy quits (nothing is remembered, the
+  until the file is closed or cyletter quits (nothing is remembered, the
   passphrase is asked each time); its mail can be read, quoted in a reply
   and copied into a local archive, nothing else. In the view model its
   folder and message ids are shifted by `slot * SLOT`. Names from the file
-  go through `safe_label`. `espedy local inspect FILE` is the CLI form.
+  go through `safe_label`. `cyletter local inspect FILE` is the CLI form.
   Exports leave WAL mode (`make_portable`), so a read-only open creates no
   `-wal`/`-shm` files beside them; other archives (a profile) do get them.
 

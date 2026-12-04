@@ -3,7 +3,7 @@
 Status: implemented (work items 1 to 7 of §8). §10 records where the code
 differs from this plan or decides something the plan left open.
 
-Before this work espedy had no logging at all: the CLI
+Before this work cyletter had no logging at all: the CLI
 prints through `App.out`, the GUI keeps the last sync's `App.out` lines in
 memory (File > Sync report), and errors end up only in the status line or on
 stderr. A crash in a worker thread or an unexpected exception in the GUI event
@@ -15,8 +15,8 @@ hostile server or mail text forge or corrupt log lines.
 
 ## 1. Rules
 
-- `espedy.core` only calls `logging.getLogger(__name__)`. It never adds
-  handlers, never calls `basicConfig`, never sets levels. Only `espedy.app`
+- `cyletter.core` only calls `logging.getLogger(__name__)`. It never adds
+  handlers, never calls `basicConfig`, never sets levels. Only `cyletter.app`
   configures logging (same split as the GUI rule; `test_layout` checks it).
 - Never logged, at any level: passwords, the archive passphrase, OAuth access
   or refresh tokens, client secrets, authorization codes, SASL payloads,
@@ -34,13 +34,13 @@ hostile server or mail text forge or corrupt log lines.
 
 ## 2. Where and how
 
-- Path: `$ESPEDY_HOME/logs/espedy.log` when `ESPEDY_HOME` is set, otherwise
-  `$XDG_STATE_HOME/espedy/espedy.log` (default `~/.local/state/espedy/`).
+- Path: `$CYLETTER_HOME/logs/cyletter.log` when `CYLETTER_HOME` is set, otherwise
+  `$XDG_STATE_HOME/cyletter/cyletter.log` (default `~/.local/state/cyletter/`).
   Add `Paths.log_dir`, so tests and the demo profile get their own logs.
 - Directory 0700, file 0600, created with `os.open(..., 0o600)` so the umask
   does not matter. Same check as `config.toml`.
 - `RotatingFileHandler`, 1 MB x 5 files. Size is configurable, not the format.
-- Format: `2026-10-22T16:45:01.123+02:00 INFO  espedy.core.sync.engine [sync-1] message`
+- Format: `2026-10-22T16:45:01.123+02:00 INFO  cyletter.core.sync.engine [sync-1] message`
   (ISO time with offset, level, logger, thread name, message). One line per
   record; tracebacks are indented continuation lines that the formatter
   builds itself, so they cannot be confused with a new record.
@@ -53,10 +53,10 @@ hostile server or mail text forge or corrupt log lines.
 | Switch | Effect |
 |---|---|
 | default | INFO to the file |
-| `--log-level LEVEL` (CLI), `ESPEDY_LOG_LEVEL` | DEBUG, INFO, WARNING, ERROR |
+| `--log-level LEVEL` (CLI), `CYLETTER_LOG_LEVEL` | DEBUG, INFO, WARNING, ERROR |
 | `[preferences] log_level` in `config.toml` | same, persistent; add to `Preferences` (unknown keys are rejected, so this needs the dataclass field) |
-| `ESPEDY_IMAP_TRACE=1` | protocol trace on logger `espedy.wire` at DEBUG: every IMAP/SMTP line sent and received, redacted (§5), literals replaced by `{N bytes}`. Off by default, never on through the GUI without a warning dialog |
-| `ESPEDY_LOG_FILE` | override the path (tests, debugging) |
+| `CYLETTER_IMAP_TRACE=1` | protocol trace on logger `cyletter.wire` at DEBUG: every IMAP/SMTP line sent and received, redacted (§5), literals replaced by `{N bytes}`. Off by default, never on through the GUI without a warning dialog |
+| `CYLETTER_LOG_FILE` | override the path (tests, debugging) |
 
 Priority: command line, then environment, then `config.toml`, then default.
 
@@ -64,7 +64,7 @@ Priority: command line, then environment, then `config.toml`, then default.
 
 | Area | Records (INFO unless noted) |
 |---|---|
-| Startup | espedy version, Python, platform, front end (cli/gui), `MUI_BACKEND`, manatools path and whether it has `YHtmlView`, FTS5 present or not |
+| Startup | cyletter version, Python, platform, front end (cli/gui), `MUI_BACKEND`, manatools path and whether it has `YHtmlView`, FTS5 present or not |
 | Archive | open (path, format version), migration v→v+1, wrong passphrase (WARNING, no attempt text), KDF profile id, passphrase change, reindex |
 | Keyring | backend chosen, backends skipped and why (`KeyringStore`, WARNING) |
 | Config | file loaded, accounts count, `ConfigError` (ERROR) |
@@ -108,10 +108,10 @@ safety net.
 
 | Where | Today | Plan |
 |---|---|---|
-| CLI `main` | catches a list of known errors, prints one line; anything else is a raw traceback on stderr | known errors: log at ERROR (no traceback) and print as now. Anything else: log with traceback, print `espedy: internal error, see <log path>`, exit 2 |
+| CLI `main` | catches a list of known errors, prints one line; anything else is a raw traceback on stderr | known errors: log at ERROR (no traceback) and print as now. Anything else: log with traceback, print `cyletter: internal error, see <log path>`, exit 2 |
 | Main thread, any front end | nothing | `sys.excepthook` logs CRITICAL with traceback, then calls the previous hook |
 | Worker threads (`SyncRunner`, `_run_blocking`, OAuth loopback server) | caught and shown in the status line / popup | keep that, add `log.exception(...)` in those `except` blocks; `threading.excepthook` for any thread that does not catch |
-| asyncio | `asyncio.run` in `App` callers; "Task exception was never retrieved" goes to stderr | one helper `run_async(coro)` in `app` that installs a loop exception handler logging to `espedy.asyncio`; use it everywhere `asyncio.run` is called today (cli.py, gui.py) |
+| asyncio | `asyncio.run` in `App` callers; "Task exception was never retrieved" goes to stderr | one helper `run_async(coro)` in `app` that installs a loop exception handler logging to `cyletter.asyncio`; use it everywhere `asyncio.run` is called today (cli.py, gui.py) |
 | GUI event loop (`MainWindow.handle`) | an exception kills the window | wrap each event in try/except: log with traceback, put "internal error, see log" in the status line, keep running. Quit only on repeated failures in a row |
 | Hard crashes (Qt/GTK bindings, SQLCipher) | nothing | `faulthandler.enable(file)` writing to `crash.log` next to the log (kept open for the process lifetime) |
 
@@ -172,7 +172,7 @@ Items 1 and 2 are useful on their own and can ship first.
 - Open: one log per profile (built) or per account? Records name the account
   by id, which is enough so far.
 - Open: Windows/FreeBSD paths when those ports arrive
-  (`%LOCALAPPDATA%\espedy\logs`).
+  (`%LOCALAPPDATA%\cyletter\logs`).
 
 ## 10. Implementation notes
 
@@ -186,11 +186,11 @@ in `core` and `app`. Tests: `tests/test_logging.py`, `tests/test_security_log.py
 - Levels: the loggers stay at INFO or below and each handler filters to the
   chosen level, so File > Sync report can capture INFO records while the file
   records only warnings. `-v` and `--log-level` go before the command
-  (`espedy -v sync`); `espedy settings --log-level LEVEL` and Preferences store
+  (`cyletter -v sync`); `cyletter settings --log-level LEVEL` and Preferences store
   the level (the GUI applies it at once). `log_level` in `config.toml` must be
-  upper case; the command line and `ESPEDY_LOG_LEVEL` accept any case; a bad
-  `ESPEDY_LOG_LEVEL` is ignored with a warning in the log.
-- `ESPEDY_LOG_FILE`: the crash log becomes `<file>.crash`; a missing parent is
+  upper case; the command line and `CYLETTER_LOG_LEVEL` accept any case; a bad
+  `CYLETTER_LOG_LEVEL` is ignored with a warning in the log.
+- `CYLETTER_LOG_FILE`: the crash log becomes `<file>.crash`; a missing parent is
   created 0700, an existing one keeps its mode.
 - Redaction: `App` wraps its secret store in `RedactingStore`, so every value
   read or stored (both tokens of an OAuth token set) is registered; the

@@ -21,7 +21,7 @@ malware running as the user while the archive is unlocked, hardware attacks.
 | Area | Defence | Tests |
 |---|---|---|
 | Transport | TLS verified (chain and host name); plaintext only with explicit opt-in per account; credentials refused over clear text; STARTTLS required when asked for; bytes queued behind the STARTTLS reply are rejected (response-injection) | `test_security_imap`, `test_imap_client`, `test_smtp`, `test_dovecot` |
-| IMAP parser | Any malformed reply becomes `ProtocolError`, never another exception; line, literal and per-command size caps; timeouts; mutation fuzzing of the parser and a chaos server | `test_security_imap` (4,000 parser mutations, 150 chaos sessions; both scale with `ESPEDY_FUZZ_ITERATIONS`, `ESPEDY_CHAOS_SESSIONS`) |
+| IMAP parser | Any malformed reply becomes `ProtocolError`, never another exception; line, literal and per-command size caps; timeouts; mutation fuzzing of the parser and a chaos server | `test_security_imap` (4,000 parser mutations, 150 chaos sessions; both scale with `CYLETTER_FUZZ_ITERATIONS`, `CYLETTER_CHAOS_SESSIONS`) |
 | Command injection | Mailbox names and arguments are quoted or sent as literals; CR/LF in names cannot start a command | `test_security_imap::test_mailbox_names_cannot_inject_commands` |
 | MIME parsing | Never raises; hostile shapes (30,000-deep nesting, 20,000 parts, 3 MB header lines, 100,000-address headers, encoded-word bombs, 1 MB of unclosed tags) finish in seconds: tag stripping for the index and the plain-text view is linear; indexed text capped | `test_security_mime` |
 | Header injection (outgoing) | Control characters and every Unicode line separator rejected in all header values and addresses; Bcc never in headers; 7-bit safe wire format | `test_security_mime`, `test_compose` |
@@ -35,12 +35,12 @@ malware running as the user while the archive is unlocked, hardware attacks.
 | Secrets | Passwords in the OS keyring, never in config or output; failed logins do not echo them | `test_cli`, `test_security_imap` |
 | Log: secrets | Every secret `App` reads, stores or is handed (passphrase, passwords, OAuth tokens, client secret) is registered and replaced by `***` in messages and tracebacks; patterns catch what servers or libraries echo (`LOGIN`, `AUTHENTICATE`, SMTP `AUTH`, `Bearer`, token and secret fields, `code=`, `Authorization:`); the protocol trace masks credentials at the source, shows literals and message data as their size and drops mail addresses; subjects, addresses and bodies are never logged | `test_security_log` (full password + OAuth session at DEBUG with the trace on), `test_logging` |
 | Log injection | One formatter for every record: CR/LF shown as `\r`/`\n`, other controls and bidi overrides stripped; tracebacks are indented continuation lines, so server text cannot forge a record or carry terminal escapes into `less`/`tail` | `test_logging`, `test_security_log` |
-| Log files | Directory 0700, `espedy.log*` and `crash.log` 0600 whatever the umask (looser existing files are tightened); an unwritable directory falls back to stderr; a failing handler never breaks mail handling | `test_logging` |
+| Log files | Directory 0700, `cyletter.log*` and `crash.log` 0600 whatever the umask (looser existing files are tightened); an unwritable directory falls back to stderr; a failing handler never breaks mail handling | `test_logging` |
 
 ### OAuth2 (Gmail, Microsoft 365, custom)
 
 Authorization code flow with PKCE (S256) and a loopback redirect, then XOAUTH2 or
-OAUTHBEARER. Code in `espedy/core/oauth`.
+OAUTHBEARER. Code in `cyletter/core/oauth`.
 
 | Risk | Defence |
 |---|---|
@@ -53,9 +53,9 @@ OAUTHBEARER. Code in `espedy/core/oauth`.
 | Token leakage | tokens only in the OS keyring (`oauth:<account>`), never in config, archive or output; client secret in keyring |
 | SASL injection | CR/LF/NUL/0x01 in user or token rejected |
 | Cleartext | `security = none` is refused for oauth2 accounts; clients also refuse to send tokens unencrypted |
-| Revoked token | one forced refresh and retry; then `ReauthRequired` naming `espedy account reauth` |
+| Revoked token | one forced refresh and retry; then `ReauthRequired` naming `cyletter account reauth` |
 
-espedy ships **no client ids**: register your own application (Google Cloud
+cyletter ships **no client ids**: register your own application (Google Cloud
 "Desktop app"; Microsoft Entra public client with redirect `http://localhost`).
 Not covered: tested only against fake servers, not live Google or Microsoft;
 Gmail X-GM-EXT labels are not used (plain folders); the sign-in runs in the
@@ -152,12 +152,12 @@ of the tests, not from a real server.
   36 ms instead of 877 ms for the 2,000 rows shown of 95,000.
 
 - **A user action no longer starts a full sync.** The window runs a quick
-  sync (`App.sync(quick=True)`, `espedy sync --quick`): send what is due,
+  sync (`App.sync(quick=True)`, `cyletter sync --quick`): send what is due,
   push the queue, pull only the folders the queued work touches plus INBOX;
   an account with nothing queued is not contacted. A full sync runs at
   start (new), on File > Sync now and every `sync_every` minutes (default 10).
   Both are preferences (`sync_after_change`: `changed`, `all`, `manual`;
-  `sync_every`, 0 for never), in File > Preferences and `espedy settings`.
+  `sync_every`, 0 for never), in File > Preferences and `cyletter settings`.
 
 - **Message bytes are out of the message row** (archive format 4, see
   `ARCHIVE.md`): marking a 28 MB mail read went from 190 ms to under 1 ms.
@@ -179,7 +179,7 @@ the whole UID map of a folder on every sync; commit cost on a real disk
 ## Part 3. Review 2026-10-22
 
 Status 2026-10-22. Review of commit `bcef941` plus the uncommitted delayed-send
-work (outbox `send_after`, schema v2 migration, `[preferences]`, `espedy outbox`,
+work (outbox `send_after`, schema v2 migration, `[preferences]`, `cyletter outbox`,
 GUI outbox). It was done from three angles: engineering (test suite and
 benchmarks), security (code audit with reproducers) and UI/UX (security
 warnings as the user sees them, and perceived speed). This is not an external
@@ -246,11 +246,11 @@ run. Every one listed here reproduced.
 
 | # | Sev | Finding |
 |---|---|---|
-| S1 | Medium | **Fixed 2026-12-01** (a sync takes a lock on `<archive>.lock`, and each row is claimed as `sending` before SMTP; `test_cli::test_one_sync_of_a_profile_at_a_time`, `test_smtp`). **Two senders can deliver the same message twice.** `send_outbox` (`core/smtp/outbox.py`) reads the `queued` rows and sends them without claiming a row first. No lock covers the profile across processes or connections: there is no `flock`, lock file or `BEGIN IMMEDIATE`. The GUI worker opens its own `Archive`, so a GUI auto-sync and an `espedy sync` from cron can both send one row. |
+| S1 | Medium | **Fixed 2026-12-01** (a sync takes a lock on `<archive>.lock`, and each row is claimed as `sending` before SMTP; `test_cli::test_one_sync_of_a_profile_at_a_time`, `test_smtp`). **Two senders can deliver the same message twice.** `send_outbox` (`core/smtp/outbox.py`) reads the `queued` rows and sends them without claiming a row first. No lock covers the profile across processes or connections: there is no `flock`, lock file or `BEGIN IMMEDIATE`. The GUI worker opens its own `Archive`, so a GUI auto-sync and an `cyletter sync` from cron can both send one row. |
 | S2 | Medium | **Fixed 2026-12-01** (migrations run in one explicit transaction; `test_store::test_failed_migration_leaves_the_archive_as_it_was`). **A failed v1→v2 migration leaves the archive unopenable for good.** `Archive._upgrade` (`core/store/archive.py:145`) relies on `with conn:`, but in Python's legacy transaction mode the `ALTER TABLE` runs in autocommit. A failure after the ALTER and before `PRAGMA user_version` is set leaves a v1 archive that already has the column. Every later open then fails. |
-| S3 | Medium | **Fixed 2026-12-01** (`retry` accepts only `failed`; `test_cli::test_compose_send_reply_end_to_end`). **`espedy outbox retry N` requeues a row in state `sent`.** At `app/cli.py:380` there is no state check (the GUI `outbox_send_now` has one). A row stays `sent` when SMTP accepted the message but the IMAP step after it failed, so a retry delivers it again. This breaks the rule "once SMTP has accepted a message it is never sent again". |
+| S3 | Medium | **Fixed 2026-12-01** (`retry` accepts only `failed`; `test_cli::test_compose_send_reply_end_to_end`). **`cyletter outbox retry N` requeues a row in state `sent`.** At `app/cli.py:380` there is no state check (the GUI `outbox_send_now` has one). A row stays `sent` when SMTP accepted the message but the IMAP step after it failed, so a retry delivers it again. This breaks the rule "once SMTP has accepted a message it is never sent again". |
 | S4 | Medium | **Fixed 2026-12-01** (cancel and edit are one statement that refuses a `sending` row and say "too late"; a row cancelled during the run is skipped; `test_smtp::test_message_on_the_wire_cannot_be_cancelled`). **"Cancel sending" can lie, and the race breaks sync.** While SMTP is transmitting, the row is still `queued`. `viewmodel.outbox_cancel` (`app/viewmodel.py:181`) only refuses `sent`, so the dialog reports "It will not be sent" and the message goes out anyway. If a second due row is cancelled during that send, `send_outbox` hits `outbox_raw()` on a deleted row, and the resulting `KeyError` aborts the sync for that account and every later one (the status bar shows `sync failed: 2`). The UI/UX reviewer rated this High: the feature exists to make cancelling trustworthy. |
-| S5 | Info | **Downgrading espedy sends held mail at once.** The committed `bcef941` has no newer-format check, so it opens a v2 archive, ignores `send_after` and sends held messages immediately. Only users who downgrade across this change are affected. |
+| S5 | Info | **Downgrading cyletter sends held mail at once.** The committed `bcef941` has no newer-format check, so it opens a v2 archive, ignores `send_after` and sends held messages immediately. Only users who downgrade across this change are affected. |
 | S6 | Info | **An archive with `user_version` 0 gives a traceback.** `Archive.open` fails with `KeyError: 0` (from `MIGRATIONS[0]`), which the CLI does not catch. `application_id` is never checked on open. |
 
 Repro results:
@@ -261,8 +261,8 @@ S1  two Archive handles, asyncio.gather(send_outbox x2), sender sleeps 200 ms
 S2  v1 archive, MIGRATIONS patched with a failing second statement
     user_version after failed upgrade: 1
     outbox columns: [..., 'created', 'send_after']
-    reopen with real espedy: OperationalError duplicate column name: send_after
-S3  row left in 'sent' after SMTP accepted it, then `espedy outbox retry 1`
+    reopen with real cyletter: OperationalError duplicate column name: send_after
+S3  row left in 'sent' after SMTP accepted it, then `cyletter outbox retry 1`
     #1  sent    already accepted by SMTP  to b@x.org
     #1  queued  already accepted by SMTP  to b@x.org
 S4  UI cancels rows 1 and 2 (own connection) while the worker sends row 1
@@ -292,7 +292,7 @@ Checked and found defended in the new code:
 | U3 | Low | **`AccountConfig.validate` does not check types.** `allow_insecure = "false"` (a TOML string) is truthy, so plaintext is allowed and credentials go in clear (the clients only test `not allow_insecure`). Measured: `loaded: security='none' allow_insecure='false'`. `Preferences.validate` does check types. |
 | U4 | Low | **The risky-attachment check looks only at the name, but `xdg-open` picks a handler by content.** `is_risky` passes `invoice` (MZ content, `xdg-mime`: `application/x-msdownload`), `notes` (`#!`, `application/x-shellscript`), `report.pdf​` (`application/x-desktop`), and `.jnlp .flatpakref .pyz .pyw .xlam .dotm .chm .vhd .img .one .url .mht`. `safe_name` keeps ZWSP, NBSP and RLO. The temp files are `0600` and not executable, which limits the damage. |
 | U5 | Low | **No minimum passphrase strength.** Only an empty passphrase is refused (`app/cli.py:52`). Argon2id t=3, m=64 MiB, p=4 costs 56–68 ms per guess on this machine, which is fine against a strong passphrase but not a weak one. |
-| U6 | Low | **`ESPEDY_PASSPHRASE` is never removed from the environment.** Child processes inherit it: `xdg-open` (`gui.py:238`), `webbrowser.open`, and the viewer opened for hostile attachments. |
+| U6 | Low | **`CYLETTER_PASSPHRASE` is never removed from the environment.** Child processes inherit it: `xdg-open` (`gui.py:238`), `webbrowser.open`, and the viewer opened for hostile attachments. |
 | U7 | Info | **`KeyringStore` accepts any keyring backend.** It would accept a plaintext one such as `keyrings.alt` (`app/secrets.py:25-46`). Here the chainer resolves to KWallet/libsecret. |
 | U8 | Info | **`config.toml.tmp` is world-readable for a moment.** It is created with the umask (0644) and only then `chmod 0600`'d (`app/config.py:200-201`). Profile directories use the default umask. |
 | U9 | Info | **The SMTP STARTTLS injection defence is untested.** The Transport row in part 1 names `test_smtp` for it, but the defence comes from `smtplib.starttls`, which drops buffered bytes, and no SMTP test injects any. Only IMAP has `test_starttls_response_injection_is_rejected`. |
@@ -301,14 +301,14 @@ Checked and found defended in the new code:
 
 | # | Sev | Finding |
 |---|---|---|
-| D1 | Low | **Dependencies are not pinned or locked.** Every runtime dependency is `"*"` and there is no `poetry.lock`. `nh3` is declared but not imported by espedy or manatools (the sanitizer is the hand-written `HTMLParser` in `yui_html.py`). `cryptography` is used only by `tests/fakeimap.py`. pyproject requires `python-manatools>=0.99.4`, but 0.99.3 is installed, and the sanitizer that actually runs is the unreleased `htmlview` branch. |
-| D2 | Info | **The `*.espedy-blobs/` directory is documented but not implemented.** `CLAUDE.md` describes it, but no code creates it, so there is nothing to secure yet. Fix the doc, or the code. |
+| D1 | Low | **Dependencies are not pinned or locked.** Every runtime dependency is `"*"` and there is no `poetry.lock`. `nh3` is declared but not imported by cyletter or manatools (the sanitizer is the hand-written `HTMLParser` in `yui_html.py`). `cryptography` is used only by `tests/fakeimap.py`. pyproject requires `python-manatools>=0.99.4`, but 0.99.3 is installed, and the sanitizer that actually runs is the unreleased `htmlview` branch. |
+| D2 | Info | **The `*.cyletter-blobs/` directory is documented but not implemented.** `CLAUDE.md` describes it, but no code creates it, so there is nothing to secure yet. Fix the doc, or the code. |
 
 #### Security UX (as the user sees it)
 
 | # | Sev | Finding |
 |---|---|---|
-| X1 | Medium | **Connection errors are raw or empty, and the wait cannot be cancelled.** A self-signed certificate shows `connection test failed: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1032)` with no hint about `ESPEDY_CAFILE`. A silent server shows `connection test failed: ` with nothing after it, because `str(TimeoutError())` is empty, and `sync failed: ` has the same problem. The connection test runs with `cancellable=False` (`gui.py:311`) under a 60 s timeout. |
+| X1 | Medium | **Connection errors are raw or empty, and the wait cannot be cancelled.** A self-signed certificate shows `connection test failed: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1032)` with no hint about `CYLETTER_CAFILE`. A silent server shows `connection test failed: ` with nothing after it, because `str(TimeoutError())` is empty, and `sync failed: ` has the same problem. The connection test runs with `cancellable=False` (`gui.py:311`) under a 60 s timeout. |
 | X2 | Medium | **A failed GUI unlock quits silently.** A wrong passphrase raises `CliError` and the app exits with no retry. An empty one exits with no message. Started from the desktop entry, the window just vanishes. SQLCipher also prints three `ERROR CORE sqlcipher_page_cipher: hmac check failed` lines to stderr. |
 | X3 | Low | **The link dialog looks the same for clean and suspicious links.** The first button is `&Open` either way (`gui.py:275-284`). `describe_link` raises no warning for `https://paypal.com.account-verify.example/login` or `https://www.paypa1.com/`. When a link is blocked, the status bar drops the reason (`gui.py:278`). |
 | X4 | Low | **The OAuth fallback URL is cut off.** The popup shows `safe_label(log[-1], 500)` (`gui.py:453`). A Microsoft sign-in message with a login hint is 516 characters, so the URL the user needs when the browser does not open is truncated, and a label cannot be copied from anyway. |
@@ -431,7 +431,7 @@ large attachments over IMAP, 500k+ message folders, and FTS5.
 7. **List reach (P2):** limit in SQL, show the real total, and add paging or
    search to the GUI.
 8. **Hardening (U5-U8, D1):** passphrase strength warning, removing
-   `ESPEDY_PASSPHRASE` from the environment of child processes, refusing
+   `CYLETTER_PASSPHRASE` from the environment of child processes, refusing
    plaintext keyring backends, creating the tmp config file `0600`, locking
    dependencies, dropping `nh3`, and pinning manatools to the `htmlview` commit.
 9. **Docs:** fix the `CLAUDE.md` blobs line (D2) and the SMTP STARTTLS claim in

@@ -17,11 +17,11 @@ os.environ["MUI_BACKEND"] = "web"
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from espedy.app.cli import App                      # noqa: E402
-from espedy.app.config import Paths, load_accounts  # noqa: E402
-from espedy.app.gui import MainWindow               # noqa: E402
-from espedy.app.secrets import MemoryStore          # noqa: E402
-from espedy.core.store import Archive, kdf          # noqa: E402
+from cyletter.app.cli import App                      # noqa: E402
+from cyletter.app.config import Paths, load_accounts  # noqa: E402
+from cyletter.app.gui import MainWindow               # noqa: E402
+from cyletter.app.secrets import MemoryStore          # noqa: E402
+from cyletter.core.store import Archive, kdf          # noqa: E402
 from tests.fakeimap import FakeImapServer, make_tls_contexts   # noqa: E402
 from tests.fakeoauth import FakeOAuth               # noqa: E402
 from tests.fakesmtp import FakeSmtpServer           # noqa: E402
@@ -59,7 +59,7 @@ def labels_text(dlg):
 def main():
     tmp = Path(tempfile.mkdtemp())
     ctx_server, _ = make_tls_contexts(tmp)
-    os.environ["ESPEDY_CAFILE"] = str(tmp / "cert.pem")
+    os.environ["CYLETTER_CAFILE"] = str(tmp / "cert.pem")
     loop = asyncio.new_event_loop()
     ready = threading.Event()
     holder = {}
@@ -83,8 +83,8 @@ def main():
     smtp.oauth_tokens = oauth.issued
     oauth.user = "ada@x.org"
 
-    arch = Archive.create(tmp / "a.espedy", "pw")
-    paths = Paths(tmp / "config.toml", tmp / "a.espedy")
+    arch = Archive.create(tmp / "a.cyletter", "pw")
+    paths = Paths(tmp / "config.toml", tmp / "a.cyletter")
     secrets = MemoryStore()
     app = App(paths, secrets, prompt=lambda _p: "pw", out=lambda *_a: None,
               opener=oauth.browser())
@@ -172,13 +172,13 @@ def main():
 
     # 4. OAuth account through the (custom-free) google provider is not testable
     #    offline, so use a custom-provider config path via the same helpers.
-    from espedy.app.config import AccountConfig
+    from cyletter.app.config import AccountConfig
     cfg = AccountConfig("oa@x.org", "127.0.0.1", "ada@x.org", imap.port, "tls",
                         False, "ada@x.org", "", "127.0.0.1", smtp.port, "tls", "",
                         auth="oauth2", oauth_provider="custom", oauth_client_id="cid",
                         oauth_auth_url=oauth.auth_url, oauth_token_url=oauth.token_url,
                         oauth_scope="mail")
-    from espedy.app import accountsetup
+    from cyletter.app import accountsetup
     form = accountsetup.AccountForm(email="ada@x.org", sign_in="google",
                                     oauth_client_id="cid", imap_host="h", smtp_host="h")
     win_cfg = {"cfg": cfg}

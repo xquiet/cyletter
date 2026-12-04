@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
 
-from espedy.core.textsafe import menu_label, safe_label, strip_controls
-from espedy.core.urls import describe_link
+from cyletter.core.textsafe import menu_label, safe_label, strip_controls
+from cyletter.core.urls import describe_link
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -78,11 +78,11 @@ def test_hidden_characters_are_removed_from_the_opened_url():
 def test_archive_files_are_private_from_creation(tmp_path, monkeypatch):
     import os
     import stat
-    from espedy.core.store import Archive, kdf
+    from cyletter.core.store import Archive, kdf
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
     old = os.umask(0o022)                      # a permissive umask must not matter
     try:
-        with Archive.create(tmp_path / "p.espedy", "pw") as a:
+        with Archive.create(tmp_path / "p.cyletter", "pw") as a:
             acc = a.add_account("x", "local")
             a.add_message(a.add_folder(acc, "F"), b"Subject: s\r\n\r\nb")
             for p in tmp_path.iterdir():       # main file plus -wal/-shm while open
@@ -92,9 +92,9 @@ def test_archive_files_are_private_from_creation(tmp_path, monkeypatch):
 
 
 def test_search_input_cannot_inject_sql(tmp_path, monkeypatch):
-    from espedy.core.store import Archive, kdf
+    from cyletter.core.store import Archive, kdf
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
-    with Archive.create(tmp_path / "s.espedy", "pw") as a:
+    with Archive.create(tmp_path / "s.cyletter", "pw") as a:
         acc = a.add_account("x", "local")
         f = a.add_folder(acc, "F")
         mid = a.add_message(f, b"Subject: 100% real_deal\r\n\r\nbody text")
@@ -119,7 +119,7 @@ def test_no_sql_built_from_variables():
     allowed = {"create", "open", "change_passphrase",        # PRAGMA key: hex only
                "_upgrade",                                   # PRAGMA user_version: int
                "outbox_items", "pending_ops"}                # fixed fragments joined
-    src = Path(__file__).resolve().parent.parent / "espedy/core/store/archive.py"
+    src = Path(__file__).resolve().parent.parent / "cyletter/core/store/archive.py"
     tree = ast.parse(src.read_text())
     offenders = []
     for fn in ast.walk(tree):

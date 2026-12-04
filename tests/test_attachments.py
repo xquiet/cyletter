@@ -5,8 +5,8 @@ from email.message import EmailMessage
 
 import pytest
 
-from espedy.core.mime import TempFiles, is_risky, render_message, safe_name, save_to
-from espedy.core.mime.render import Attachment
+from cyletter.core.mime import TempFiles, is_risky, render_message, safe_name, save_to
+from cyletter.core.mime.render import Attachment
 
 
 @pytest.mark.parametrize("name,expected", [

@@ -5,5 +5,5 @@ __pycache__/
 dist/
 build/
 *.egg-info/
-*.espedy
-*.espedy-blobs/
+*.cyletter
+*.cyletter-blobs/

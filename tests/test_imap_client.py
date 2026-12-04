@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from espedy.core.imap import (ImapClient, ImapCommandError, ImapError,
+from cyletter.core.imap import (ImapClient, ImapCommandError, ImapError,
                               InsecureConnection)
 from tests.fakeimap import FakeImapServer, make_tls_contexts
 
@@ -242,7 +242,7 @@ def _sent(caps, name, *args):
 
 
 def test_argument_after_a_literal_is_separated_by_a_space():
-    from espedy.core.imap.client import _arg, _mailbox
+    from cyletter.core.imap.client import _arg, _mailbox
 
     def sent(*command):
         return _sent({"LITERAL+"}, *command).split(b" ", 1)[1]    # no tag
@@ -257,7 +257,7 @@ def test_argument_after_a_literal_is_separated_by_a_space():
 def test_listed_raw_8bit_name_goes_back_byte_for_byte():
     """A server that lists raw UTF-8 names (read as latin-1) must get the
     same bytes in SELECT, not the name encoded a second time."""
-    from espedy.core.imap.client import _mailbox
+    from cyletter.core.imap.client import _mailbox
     listed = b"Entw\xc3\xbcrfe".decode("latin-1")
     assert _mailbox(listed, True) == b"Entw\xc3\xbcrfe"
     assert _mailbox("INBOX", True) == '"INBOX"'

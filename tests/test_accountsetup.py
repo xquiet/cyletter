@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
 
-from espedy.app import accountsetup as a
-from espedy.app.config import ConfigError
+from cyletter.app import accountsetup as a
+from cyletter.app.config import ConfigError
 
 
 def test_guess_known_and_unknown_domains():

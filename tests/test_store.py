@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from espedy.core.store import Archive, ArchiveExists, WrongPassphrase, kdf
+from cyletter.core.store import Archive, ArchiveExists, WrongPassphrase, kdf
 
 MAIL = (b"From: Ada <ada@example.org>\r\nTo: bob@example.org\r\n"
         b"Subject: Hello wumpus\r\nDate: Sat, 17 Oct 2026 10:00:00 +0000\r\n"
@@ -18,7 +18,7 @@ def cheap_kdf(monkeypatch):
 
 @pytest.fixture
 def arch(tmp_path):
-    a = Archive.create(tmp_path / "t.espedy", "pw", name="t")
+    a = Archive.create(tmp_path / "t.cyletter", "pw", name="t")
     yield a
     a.close()
 
@@ -30,7 +30,7 @@ def _populate(a):
 
 
 def test_roundtrip_and_ciphertext(tmp_path):
-    p = tmp_path / "a.espedy"
+    p = tmp_path / "a.cyletter"
     with Archive.create(p, "pw") as a:
         fol, mid = _populate(a)
     blob = p.read_bytes()
@@ -42,14 +42,14 @@ def test_roundtrip_and_ciphertext(tmp_path):
 
 
 def test_wrong_passphrase(tmp_path):
-    p = tmp_path / "a.espedy"
+    p = tmp_path / "a.cyletter"
     Archive.create(p, "pw").close()
     with pytest.raises(WrongPassphrase):
         Archive.open(p, "nope")
 
 
 def test_create_refuses_existing(tmp_path):
-    p = tmp_path / "a.espedy"
+    p = tmp_path / "a.cyletter"
     Archive.create(p, "pw").close()
     with pytest.raises(ArchiveExists):
         Archive.create(p, "pw")
@@ -65,7 +65,7 @@ def test_search(arch):
 
 
 def test_change_passphrase(tmp_path):
-    p = tmp_path / "a.espedy"
+    p = tmp_path / "a.cyletter"
     a = Archive.create(p, "old")
     _, mid = _populate(a)
     a.change_passphrase("new")
@@ -77,7 +77,7 @@ def test_change_passphrase(tmp_path):
 
 
 def test_user_archive_role(tmp_path):
-    with Archive.create(tmp_path / "u.espedy", "x", name="Trip", role="user") as a:
+    with Archive.create(tmp_path / "u.cyletter", "x", name="Trip", role="user") as a:
         assert (a.meta("role"), a.meta("name")) == ("user", "Trip")
 
 
@@ -86,7 +86,7 @@ def test_compression_is_lossless_and_only_when_it_helps(tmp_path):
     big = b"Subject: big\r\n\r\n" + b"compressible text " * 5000
     noise = b"Subject: noise\r\n\r\n" + os.urandom(4000)
     tiny = b"Subject: t\r\n\r\nx"
-    with Archive.create(tmp_path / "c.espedy", "pw") as a:
+    with Archive.create(tmp_path / "c.cyletter", "pw") as a:
         acc = a.add_account("l", "local")
         f = a.add_folder(acc, "F")
         ids = [a.add_message(f, m) for m in (big, noise, tiny)]
@@ -150,8 +150,8 @@ def format_3_file(path):
 
 
 def test_format_3_is_migrated_with_every_byte_kept(tmp_path):
-    from espedy.core.store import schema
-    path = tmp_path / "old.espedy"
+    from cyletter.core.store import schema
+    path = tmp_path / "old.cyletter"
     f, ids = format_3_file(path)
     with Archive.open(path, "pw") as a:
         assert a._conn.execute("PRAGMA user_version").fetchone()[0] == \
@@ -178,7 +178,7 @@ def test_format_3_is_migrated_with_every_byte_kept(tmp_path):
 def test_format_3_file_opens_read_only_as_it_is(tmp_path):
     """Archive files written before format 4 (exports) must stay readable
     without being changed."""
-    path = tmp_path / "old.espedy"
+    path = tmp_path / "old.cyletter"
     f, ids = format_3_file(path)
     before = path.read_bytes()
     with Archive.open(path, "pw", readonly=True) as a:
@@ -191,9 +191,9 @@ def test_format_3_file_opens_read_only_as_it_is(tmp_path):
 
 
 def test_failed_migration_leaves_the_archive_as_it_was(tmp_path, monkeypatch):
-    from espedy.core.store import schema
-    from espedy.core.store.archive import sqlcipher
-    path = tmp_path / "old.espedy"
+    from cyletter.core.store import schema
+    from cyletter.core.store.archive import sqlcipher
+    path = tmp_path / "old.cyletter"
     f, ids = format_3_file(path)
     steps = schema.MIGRATIONS[3]
     # the bytes are copied, then the next step fails
@@ -215,7 +215,7 @@ def test_failed_migration_leaves_the_archive_as_it_was(tmp_path, monkeypatch):
 def test_flag_change_does_not_rewrite_the_message_bytes(tmp_path):
     """What format 4 is for: the row that changes holds no message bytes."""
     import os
-    with Archive.create(tmp_path / "a.espedy", "pw") as a:
+    with Archive.create(tmp_path / "a.cyletter", "pw") as a:
         f = a.add_folder(a.add_account("srv", "imap"), "INBOX")
         mid = a.add_message(f, b"Subject: x\r\n\r\n" + os.urandom(2_000_000), uid=1)
         a._conn.commit()
@@ -227,11 +227,11 @@ def test_flag_change_does_not_rewrite_the_message_bytes(tmp_path):
 
 
 def test_version_1_archive_is_upgraded_and_newer_refused(tmp_path):
-    from espedy.core.store import ArchiveError, schema
-    path = tmp_path / "old.espedy"
+    from cyletter.core.store import ArchiveError, schema
+    path = tmp_path / "old.cyletter"
     a = Archive.create(path, "pw")
     acc = a.add_account("home", "imap")
-    # turn it into what espedy 1 wrote: no send_after, no fetch_floor
+    # turn it into what cyletter 1 wrote: no send_after, no fetch_floor
     to_format_3(a)
     a._conn.execute("ALTER TABLE outbox DROP COLUMN send_after")
     a._conn.execute("ALTER TABLE folder DROP COLUMN fetch_floor")
@@ -260,8 +260,8 @@ def test_unread_index_is_added_to_an_older_archive_without_a_new_format(tmp_path
     """The (folder_id, flags) index is no format change: an archive made
     before it gets it at the next writable open and keeps its version, so
     older archive files still open read-only."""
-    from espedy.core.store import schema
-    path = tmp_path / "old.espedy"
+    from cyletter.core.store import schema
+    path = tmp_path / "old.cyletter"
     with Archive.create(path, "pw") as a:
         acc = a.add_account("srv", "imap")
         f = a.add_folder(acc, "INBOX")
@@ -294,8 +294,8 @@ def test_a_writer_waits_for_another_instead_of_failing(tmp_path):
     """A sync must sit out a long write of another connection (an import)."""
     import threading
     import time
-    from espedy.core.store.archive import sqlcipher
-    path = tmp_path / "a.espedy"
+    from cyletter.core.store.archive import sqlcipher
+    path = tmp_path / "a.cyletter"
     with Archive.create(path, "pw") as a:
         f = a.add_folder(a.add_account("l", "local"), "F")
     importer = Archive.open(path, "pw")

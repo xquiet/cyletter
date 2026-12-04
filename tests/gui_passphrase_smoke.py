@@ -23,14 +23,14 @@ import time
 from pathlib import Path
 
 os.environ["MUI_BACKEND"] = "web"
-os.environ.pop("ESPEDY_PASSPHRASE", None)
+os.environ.pop("CYLETTER_PASSPHRASE", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from espedy.app import gui                          # noqa: E402
-from espedy.app.cli import App                      # noqa: E402
-from espedy.app.config import Paths                 # noqa: E402
-from espedy.app.secrets import MemoryStore          # noqa: E402
-from espedy.core.store import Archive, kdf          # noqa: E402
+from cyletter.app import gui                          # noqa: E402
+from cyletter.app.cli import App                      # noqa: E402
+from cyletter.app.config import Paths                 # noqa: E402
+from cyletter.app.secrets import MemoryStore          # noqa: E402
+from cyletter.core.store import Archive, kdf          # noqa: E402
 
 kdf.KDF_PROFILES[1] = kdf.KdfParams(1, 8, 1)
 FAILS = []
@@ -129,8 +129,8 @@ class FakeMainWindow:
 
 def main():
     tmp = Path(tempfile.mkdtemp())
-    Archive.create(tmp / "a.espedy", "right").close()
-    app = App(Paths(tmp / "c.toml", tmp / "a.espedy"), MemoryStore(),
+    Archive.create(tmp / "a.cyletter", "right").close()
+    app = App(Paths(tmp / "c.toml", tmp / "a.cyletter"), MemoryStore(),
               prompt=lambda _p: "terminal", out=lambda *_a: None)
     gui.MainWindow = FakeMainWindow
     threading.Thread(target=gui.run_gui, args=(app,), daemon=True).start()

@@ -7,13 +7,13 @@ import re
 
 import pytest
 
-from espedy.app import cli, logsetup
-from espedy.app.config import Paths
-from espedy.app.logsetup import redact, setup_logging
-from espedy.app.secrets import MemoryStore, RedactingStore
-from espedy.core.imap import utf7
-from espedy.core.oauth import TokenSet
-from espedy.core.store import kdf
+from cyletter.app import cli, logsetup
+from cyletter.app.config import Paths
+from cyletter.app.logsetup import redact, setup_logging
+from cyletter.app.secrets import MemoryStore, RedactingStore
+from cyletter.core.imap import utf7
+from cyletter.core.oauth import TokenSet
+from cyletter.core.store import kdf
 from tests.fakeoauth import FakeOAuth
 from tests.test_cli import MAIL, ServerThread
 
@@ -96,10 +96,10 @@ def test_trace_is_off_even_at_debug(tmp_path, monkeypatch):
     setup_logging(paths, level="DEBUG")
     assert not logsetup.wire_trace()
     logging.getLogger(logsetup.WIRE).debug("C: E0001 NOOP")
-    logging.getLogger("espedy.x").debug("ordinary debug")
+    logging.getLogger("cyletter.x").debug("ordinary debug")
     for h in logsetup._handlers:
         h.flush()
-    text = (paths.log_dir / "espedy.log").read_text()
+    text = (paths.log_dir / "cyletter.log").read_text()
     assert "ordinary debug" in text and "NOOP" not in text
 
 
@@ -110,18 +110,18 @@ def test_trace_switch_from_environment(tmp_path, monkeypatch):
     assert logsetup.wire_trace()
     for h in logsetup._handlers:
         h.flush()
-    assert "protocol trace is on" in (paths.log_dir / "espedy.log").read_text()
+    assert "protocol trace is on" in (paths.log_dir / "cyletter.log").read_text()
 
 
 def test_full_session_at_debug_with_trace_leaks_nothing(tmp_path, monkeypatch):
     """Password account and OAuth account, sync, send, all at DEBUG with the
     protocol trace on: no credential, mail text or address in any log file."""
     home = tmp_path / "home"
-    monkeypatch.setenv("ESPEDY_HOME", str(home))
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pass-31")
-    monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "imap-pass-4242")
-    monkeypatch.setenv("ESPEDY_OAUTH_CLIENT_SECRET", "client-secret-77")
-    monkeypatch.delenv("ESPEDY_CAFILE", raising=False)
+    monkeypatch.setenv("CYLETTER_HOME", str(home))
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pass-31")
+    monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "imap-pass-4242")
+    monkeypatch.setenv("CYLETTER_OAUTH_CLIENT_SECRET", "client-secret-77")
+    monkeypatch.delenv("CYLETTER_CAFILE", raising=False)
     monkeypatch.setattr(cli, "setup_logging", lambda paths, *a, **k: setup_logging(
         paths, level="DEBUG", trace=True))
     secrets = MemoryStore()
@@ -132,7 +132,7 @@ def test_full_session_at_debug_with_trace_leaks_nothing(tmp_path, monkeypatch):
                         out=lambda *a: None, opener=opener, prompt=lambda p: "")
     try:
         with ServerThread(tmp_path) as server:
-            monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+            monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
             server.srv.users["ada"] = server.smtp.users["ada"] = "imap-pass-4242"
             server.srv.oauth_tokens = oauth.issued
             server.smtp.oauth_tokens = oauth.issued
@@ -162,10 +162,10 @@ def test_full_session_at_debug_with_trace_leaks_nothing(tmp_path, monkeypatch):
     finally:
         oauth.stop()
 
-    logs = sorted((home / "logs").glob("espedy.log*"))
+    logs = sorted((home / "logs").glob("cyletter.log*"))
     text = "".join(p.read_text(encoding="utf-8") for p in logs)
     # the session really was traced
-    for expected in ("espedy.wire", "LOGIN ***", "AUTHENTICATE XOAUTH2 ***",
+    for expected in ("cyletter.wire", "LOGIN ***", "AUTHENTICATE XOAUTH2 ***",
                      "AUTH XOAUTH2 ***", "{%d bytes}" % len(MAIL), "mail from:<(address)>",
                      "access token refreshed", "browser sign-in finished"):
         assert expected in text, expected

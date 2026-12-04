@@ -20,10 +20,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 
-from espedy.app.viewmodel import MailViewModel  # noqa: E402
-from espedy.core.imap import ImapClient  # noqa: E402
-from espedy.core.store import Archive, kdf  # noqa: E402
-from espedy.core.sync import sync_account  # noqa: E402
+from cyletter.app.viewmodel import MailViewModel  # noqa: E402
+from cyletter.core.imap import ImapClient  # noqa: E402
+from cyletter.core.store import Archive, kdf  # noqa: E402
+from cyletter.core.sync import sync_account  # noqa: E402
 import dovecot_harness  # noqa: E402
 
 WORDS = ("alpha beta gamma delta orbit engine compiler schedule release merge window "
@@ -64,7 +64,7 @@ async def main(count, keep):
     kdf.KDF_PROFILES[1] = kdf.KdfParams(1, 8, 1)
     dv = dovecot_harness.Dovecot().start()
     ctx = ssl.create_default_context(cafile=str(dv.cafile))
-    path = Path(keep) if keep else dv.root / "bench.espedy"
+    path = Path(keep) if keep else dv.root / "bench.cyletter"
     try:
         t = time.time()
         size = seed(dv, count)

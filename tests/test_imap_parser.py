@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
 
-from espedy.core.imap import ProtocolError
-from espedy.core.imap import utf7
-from espedy.core.imap.parser import (fetch_dict, parse_response, parse_uid_set,
+from cyletter.core.imap import ProtocolError
+from cyletter.core.imap import utf7
+from cyletter.core.imap.parser import (fetch_dict, parse_response, parse_uid_set,
                                      quote)
 
 

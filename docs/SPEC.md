@@ -1,4 +1,4 @@
-# espedy — specification (draft 0.1)
+# cyletter — specification (draft 0.1)
 
 Status: draft, 2026-10-17. Nothing here is final until marked **DECIDED**.
 
@@ -51,7 +51,7 @@ auth disabled). Keep provider quirks in `core/providers/`, never in `imap/`.
   again after a UIDVALIDITY change) gets only its newest 25 messages, so the
   list fills in seconds. Later syncs add new mail and never reach below that
   point. Older mail comes 25 at a time on request: the "Load 25 older
-  messages" button under the message list, or `espedy older FOLDER [-n N |
+  messages" button under the message list, or `cyletter older FOLDER [-n N |
   --all]`. Archives from before this keep mirroring their folders in full.
   Mail is fetched newest first and INBOX is synced before the other
   folders. While a sync runs the GUI redraws the folder shown (at most every
@@ -62,9 +62,9 @@ auth disabled). Keep provider quirks in `core/providers/`, never in `imap/`.
   `config.toml`: `delay_send` (hold every new message, off by default) and
   `send_delay` (seconds, 0 to 7 days); each message can override it in the
   compose window or with `--delay`. Held mail stays in the outbox
-  (Compose > Outbox, `espedy outbox`), where it can be released at once or
+  (Compose > Outbox, `cyletter outbox`), where it can be released at once or
   dropped. The GUI starts a sync when the hold ends; without the GUI the next
-  `espedy sync` after that sends it. Once SMTP is transmitting a message it
+  `cyletter sync` after that sends it. Once SMTP is transmitting a message it
   can no longer be cancelled.
 - Compose: plain text first-class, HTML optional. Reply/forward, attachments,
   drafts synced to server Drafts, identities, signatures.
@@ -97,7 +97,7 @@ with nested folders beside the accounts, copy of any message into them, and
 export of one to a separate archive file that is always encrypted under its
 own passphrase, import of such a file back into a profile, opening one
 read-only beside the profile, rename and delete, and moving server mail in
-after confirmation (`espedy local ...`, Local menu, tree context menu).
+after confirmation (`cyletter local ...`, Local menu, tree context menu).
 
 ## 4. Non-functional requirements
 
@@ -121,7 +121,7 @@ after confirmation (`espedy local ...`, Local menu, tree context menu).
 
 **DECIDED (2026-10-18):** Mageia Linux first. Python 3 + python-manatools
 (author implements missing manatools components, including the in-progress
-web backend). Core stays a pure library (`espedy.core`, no GUI imports).
+web backend). Core stays a pure library (`cyletter.core`, no GUI imports).
 FreeBSD and Windows are deferred, not dropped; the core/GUI split keeps them
 open. Background and rejected options: `docs/STACK-EVALUATION.md`.
 The table below is the first-pass comparison, kept for history.
@@ -133,7 +133,7 @@ The table below is the first-pass comparison, kept for history.
 | C# .NET 10 + Eto/GtkSharp | yes | possible | partial | FreeBSD via GTK, weaker on Windows. |
 
 **Recommendation:** Python + python-manatools, with protocol/store core
-written as a GUI-independent package (`espedy.core`) so a different frontend,
+written as a GUI-independent package (`cyletter.core`) so a different frontend,
 or a core rewrite in another language, stays possible.
 
 Library candidates (Python), all to be vetted for licence, maintenance and
@@ -147,9 +147,9 @@ existing libs is weak).
 ```
  frontends (manatools: qt | gtk | curses)
         |  events / view-models
- espedy.app     controller, commands, undo, settings
+ cyletter.app     controller, commands, undo, settings
         |
- espedy.core
+ cyletter.core
    imap      async client, sync engine (UID/MODSEQ state machine)
    smtp      submission, outbox queue
    mime      parse/build/sanitise
@@ -163,17 +163,17 @@ Rule: `core` never imports a GUI toolkit. All I/O async, UI thread never blocks.
 
 ## 7. Name and licence
 
-- Name **espedy**: web searches (2026-10-17) found no software, company,
-  project or trademark using "espedy". Near names: ESPEED (eSpeed/Tradeweb
+- Name **cyletter**: web searches (2026-10-17) found no software, company,
+  project or trademark using "cyletter". Near names: ESPEED (eSpeed/Tradeweb
   financial trading trademark; different field and spelling), ESPED (German
   paediatric epidemiology project), EspoCRM, Esper.io. Not a legal clearance.
   TODO before public release: check USPTO/EUIPO/WIPO brand databases,
-  GitHub/GitLab/PyPI/Flathub names, domains (espedy.org/.com/.net),
+  GitHub/GitLab/PyPI/Flathub names, domains (cyletter.org/.com/.net),
   Mageia/Debian/FreeBSD package names.
 - Licence: **DECIDED (2026-10-18): GPL-3.0-or-later.** `LICENSE` holds the
   GPLv3 text. Compatibility checked: python-manatools is LGPL-2.1-or-later
   (LICENSE file, `pyproject.toml`, all source headers "LGPLv2+"); the "or
-  later" lets espedy use it under LGPLv3 terms, which GPLv3 permits. Other
+  later" lets cyletter use it under LGPLv3 terms, which GPLv3 permits. Other
   deps: PySide6/Qt (LGPLv3), SQLCipher (BSD-style, attribution required),
   nh3/cryptography/argon2-cffi/keyring (MIT/BSD/Apache-2.0, all GPLv3
   compatible). Rule: any new dependency must be GPLv3-compatible (no

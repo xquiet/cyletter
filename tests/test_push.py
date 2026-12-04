@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from espedy.core.store import Archive, kdf
-from espedy.core.sync import ActionError, actions, push_ops, sync_account
+from cyletter.core.store import Archive, kdf
+from cyletter.core.sync import ActionError, actions, push_ops, sync_account
 from tests.test_sync import mail, scenario, subjects
 
 
@@ -195,7 +195,7 @@ async def test_connection_loss_keeps_queue(srv, arch, acc, connect):
 async def test_garbled_reply_keeps_queue(srv, arch, acc, connect):
     """A reply that makes no sense says nothing about the op: only NO/BAD
     drops it."""
-    from espedy.core.imap import ProtocolError
+    from cyletter.core.imap import ProtocolError
     c = await seed(srv, arch, acc, connect)
     for n in (0, 1):
         _, mid = mid_of(arch, acc, "INBOX", n)
@@ -217,7 +217,7 @@ async def test_garbled_reply_keeps_queue(srv, arch, acc, connect):
 
 @scenario
 async def test_refused_move_comes_back_with_the_pull(srv, arch, acc, connect):
-    from espedy.core.imap import ImapCommandError
+    from cyletter.core.imap import ImapCommandError
     c = await seed(srv, arch, acc, connect, boxes=("Keep",), n=3)
     fid, mid = mid_of(arch, acc, "INBOX", 0)
     actions.move_message(arch, mid, arch.folder_by_remote(acc, "Keep"))
@@ -238,7 +238,7 @@ async def test_refused_move_comes_back_with_the_pull(srv, arch, acc, connect):
 
 @scenario
 async def test_refused_flag_change_is_undone_by_the_pull(srv, arch, acc, connect):
-    from espedy.core.imap import ImapCommandError
+    from cyletter.core.imap import ImapCommandError
     c = await seed(srv, arch, acc, connect)
     fid, mid = mid_of(arch, acc, "INBOX", 0)
     actions.mark_read(arch, mid)
@@ -257,7 +257,7 @@ async def test_refused_flag_change_is_undone_by_the_pull(srv, arch, acc, connect
                                        (("UIDPLUS", "MOVE"), "move")])
 def test_no_uidplus_drops_the_op_before_sending(tmp_path, monkeypatch, hide, kind):
     """Never COPY and STORE \\Deleted when the expunge cannot follow."""
-    from espedy.core.imap import ImapClient
+    from cyletter.core.imap import ImapClient
     from tests.fakeimap import FakeImapServer
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
 
@@ -266,7 +266,7 @@ def test_no_uidplus_drops_the_op_before_sending(tmp_path, monkeypatch, hide, kin
         srv.box("Keep")
         srv.deliver("INBOX", mail(1))
         srv.deliver("INBOX", mail(2))
-        arch = Archive.create(tmp_path / "a.espedy", "pw")
+        arch = Archive.create(tmp_path / "a.cyletter", "pw")
         acc = arch.add_account("srv", "imap")
         c = ImapClient("127.0.0.1", srv.port, security="none",
                        allow_insecure=True, timeout=5)
@@ -293,7 +293,7 @@ def test_no_uidplus_drops_the_op_before_sending(tmp_path, monkeypatch, hide, kin
 
 @scenario
 async def test_quick_sync_pulls_only_what_the_changes_touch(srv, arch, acc, connect):
-    from espedy.core.sync.engine import touched_folders
+    from cyletter.core.sync.engine import touched_folders
     c = await seed(srv, arch, acc, connect, boxes=("Keep", "Other"), n=2)
     fid, mid = mid_of(arch, acc, "INBOX", 0)
     keep = arch.folder_by_remote(acc, "Keep")
@@ -316,7 +316,7 @@ async def test_quick_sync_pulls_only_what_the_changes_touch(srv, arch, acc, conn
 
 def test_local_only_account_never_queues(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
-    with Archive.create(tmp_path / "l.espedy", "pw") as a:
+    with Archive.create(tmp_path / "l.cyletter", "pw") as a:
         acc = a.add_account("Local", "local")
         f1, f2 = a.add_folder(acc, "A"), a.add_folder(acc, "B")
         mid = a.add_message(f1, mail(1))
@@ -336,7 +336,7 @@ def test_local_only_account_never_queues(tmp_path, monkeypatch):
 
 def test_cross_kind_move_refused(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
-    with Archive.create(tmp_path / "x.espedy", "pw") as a:
+    with Archive.create(tmp_path / "x.cyletter", "pw") as a:
         loc = a.add_account("Local", "local")
         imap = a.add_account("srv", "imap")
         lf = a.add_folder(loc, "L")
@@ -350,7 +350,7 @@ def test_cross_kind_move_refused(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["no-uidplus"])
 def test_unsafe_expunge_refused_without_uidplus(tmp_path, mode):
-    from espedy.core.imap import ImapClient, ImapError
+    from cyletter.core.imap import ImapClient, ImapError
     from tests.fakeimap import FakeImapServer
 
     async def main():
@@ -420,7 +420,7 @@ async def test_unsynced_draft_survives_a_uidvalidity_change(srv, arch, acc, conn
 
 def test_save_draft_needs_a_drafts_folder(tmp_path, monkeypatch):
     monkeypatch.setitem(kdf.KDF_PROFILES, 1, kdf.KdfParams(1, 8, 1))
-    a = Archive.create(tmp_path / "a.espedy", "pw")
+    a = Archive.create(tmp_path / "a.cyletter", "pw")
     acc = a.add_account("home", "imap")
     with pytest.raises(ActionError):
         actions.save_draft(a, acc, DRAFT)

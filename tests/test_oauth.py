@@ -9,17 +9,17 @@ import time
 
 import pytest
 
-from espedy.app import cli
-from espedy.app.config import AccountConfig, ConfigError, Paths, dumps, load_accounts
-from espedy.app.secrets import MemoryStore
-from espedy.core.imap import ImapClient, ImapCommandError, ImapError
-from espedy.core.oauth import (OAuthError, ReauthRequired, TokenManager, TokenSet,
+from cyletter.app import cli
+from cyletter.app.config import AccountConfig, ConfigError, Paths, dumps, load_accounts
+from cyletter.app.secrets import MemoryStore
+from cyletter.core.imap import ImapClient, ImapCommandError, ImapError
+from cyletter.core.oauth import (OAuthError, ReauthRequired, TokenManager, TokenSet,
                                authorize, custom_provider, get_provider,
                                oauthbearer, refresh, xoauth2)
-from espedy.core.oauth.flow import pkce_pair
-from espedy.core.oauth.providers import check_endpoint
-from espedy.core.smtp import SmtpPermanent, SmtpSender
-from espedy.core.store import kdf
+from cyletter.core.oauth.flow import pkce_pair
+from cyletter.core.oauth.providers import check_endpoint
+from cyletter.core.smtp import SmtpPermanent, SmtpSender
+from cyletter.core.store import kdf
 from tests.fakeimap import FakeImapServer, make_tls_contexts
 from tests.fakeoauth import FakeOAuth
 from tests.fakesmtp import FakeSmtpServer
@@ -226,7 +226,7 @@ def test_refresh_rejects_non_https_remote(oauth):
 
 def manager(oauth, store, clock=time.time):
     return TokenManager(provider(oauth), "cid", None, store, "oauth:a",
-                        clock=clock, hint="Run: espedy account reauth a")
+                        clock=clock, hint="Run: cyletter account reauth a")
 
 
 def test_manager_uses_cached_token_until_near_expiry(oauth):
@@ -252,13 +252,13 @@ def test_manager_force_refresh_and_rotation_is_persisted(oauth):
 def test_manager_errors_name_the_fix(oauth):
     store = MemoryStore()
     tm = manager(oauth, store)
-    with pytest.raises(ReauthRequired, match="espedy account reauth a"):
+    with pytest.raises(ReauthRequired, match="cyletter account reauth a"):
         tm.access_token()
     store.set("oauth:a", TokenSet("old", "", 1.0).dumps())
     with pytest.raises(ReauthRequired, match="no refresh token"):
         tm.access_token()
     store.set("oauth:a", TokenSet("old", "revoked", 1.0).dumps())
-    with pytest.raises(ReauthRequired, match="espedy account reauth a"):
+    with pytest.raises(ReauthRequired, match="cyletter account reauth a"):
         tm.access_token()
     store.set("oauth:a", "{garbage")
     with pytest.raises(ReauthRequired, match="unreadable"):
@@ -307,7 +307,7 @@ def test_imap_oauth_requires_capability(tmp_path):
 
 
 def test_imap_oauth_refuses_cleartext():
-    from espedy.core.imap import InsecureConnection
+    from cyletter.core.imap import InsecureConnection
 
     async def main():
         srv = await FakeImapServer(oauth_tokens={"good": "ada"}).start()
@@ -406,10 +406,10 @@ def test_config_rejects_bad_oauth(kw):
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    monkeypatch.setenv("ESPEDY_HOME", str(home))
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
-    monkeypatch.delenv("ESPEDY_CAFILE", raising=False)
-    monkeypatch.delenv("ESPEDY_OAUTH_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("CYLETTER_HOME", str(home))
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw")
+    monkeypatch.delenv("CYLETTER_CAFILE", raising=False)
+    monkeypatch.delenv("CYLETTER_OAUTH_CLIENT_SECRET", raising=False)
     lines = []
 
     def run_cli(*argv, secrets, opener=None, prompt=None):
@@ -433,7 +433,7 @@ def test_cli_oauth_account_sync_send_and_reauth(tmp_path, env, monkeypatch, oaut
     run_cli, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.srv.oauth_tokens = {}
         server.smtp.oauth_tokens = oauth.issued          # tokens the fake issues are valid
         oauth.user = "ada"
@@ -478,7 +478,7 @@ def test_cli_oauth_retries_once_when_token_rejected(tmp_path, env, monkeypatch, 
     run_cli, lines, home = env
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.srv.oauth_tokens = oauth.issued
         server.deliver("INBOX", MAIL)
         run_cli("init", secrets=secrets)

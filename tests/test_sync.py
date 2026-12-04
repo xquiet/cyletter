@@ -3,9 +3,9 @@ import asyncio
 
 import pytest
 
-from espedy.core.imap import ImapClient
-from espedy.core.store import Archive, kdf
-from espedy.core.sync import fetch_older, sync_account, sync_folder
+from cyletter.core.imap import ImapClient
+from cyletter.core.store import Archive, kdf
+from cyletter.core.sync import fetch_older, sync_account, sync_folder
 from tests.fakeimap import FakeImapServer
 
 
@@ -30,7 +30,7 @@ def scenario(fn):
     def test(tmp_path, mode):
         async def main():
             srv = await FakeImapServer(hide=MODES[mode]).start()
-            arch = Archive.create(tmp_path / "a.espedy", "pw")
+            arch = Archive.create(tmp_path / "a.cyletter", "pw")
             acc = arch.add_account("srv", "imap")
 
             async def connect():
@@ -135,7 +135,7 @@ async def test_interrupted_sync_recovers(srv, arch, acc, connect):
     c = await connect()
     fid = None
     for info in await c.list_folders():
-        from espedy.core.sync.engine import _ensure_folder
+        from cyletter.core.sync.engine import _ensure_folder
         fid = _ensure_folder(arch, acc, info)
     calls = {"n": 0}
     real = c.uid_fetch
@@ -247,7 +247,7 @@ async def test_interrupted_window_sync_keeps_the_floor(srv, arch, acc, connect):
     c = await connect()
     fid = None
     for info in await c.list_folders():
-        from espedy.core.sync.engine import _ensure_folder
+        from cyletter.core.sync.engine import _ensure_folder
         fid = _ensure_folder(arch, acc, info)
     real = c.uid_fetch
     calls = {"n": 0}
@@ -396,7 +396,7 @@ async def test_refused_folder_does_not_stop_the_others(srv, arch, acc, connect):
 
     async def select(mailbox, **kw):
         if mailbox == "AAA":
-            from espedy.core.imap import ImapCommandError
+            from cyletter.core.imap import ImapCommandError
             raise ImapCommandError("NO", "permission denied")
         return await real(mailbox, **kw)
     c.select = select
@@ -440,8 +440,8 @@ async def test_special_use_follows_the_server(srv, arch, acc, connect):
 
 
 def test_malformed_numbers_are_protocol_errors():
-    from espedy.core.imap import ProtocolError
-    from espedy.core.sync import engine
+    from cyletter.core.imap import ProtocolError
+    from cyletter.core.sync import engine
     assert engine._modseq({"MODSEQ": ["12"]}) == 12 and engine._modseq({}) is None
     for bad in (["abc"], [None], [["1"]]):
         with pytest.raises(ProtocolError):
@@ -474,7 +474,7 @@ async def test_listing_is_bounded_by_the_floor_and_never_the_whole_folder(
 
 @scenario
 async def test_big_folder_lists_uids_with_fetch(srv, arch, acc, connect, monkeypatch=None):
-    from espedy.core.sync import engine
+    from cyletter.core.sync import engine
     old, engine.SEARCH_MAX = engine.SEARCH_MAX, 3
     try:
         for n in range(1, 11):
@@ -583,7 +583,7 @@ async def test_parent_folder_gone_keeps_its_children(srv, arch, acc, connect):
 
 @scenario
 async def test_unsent_draft_survives_its_folder_going_away(srv, arch, acc, connect):
-    from espedy.core.sync import actions
+    from cyletter.core.sync import actions
     srv.box("Drafts")
     srv.attrs["Drafts"] = "\\HasNoChildren \\Drafts"
     srv.deliver("Drafts", mail(1))
@@ -633,7 +633,7 @@ async def test_pull_does_not_undo_what_the_user_did_during_the_sync(
         srv, arch, acc, connect):
     """The window stays usable while a sync runs: a change queued after the
     push must survive the pull of that same sync."""
-    from espedy.core.sync import actions
+    from cyletter.core.sync import actions
     for n in (1, 2, 3):
         srv.deliver("INBOX", mail(n))
     c = await connect()

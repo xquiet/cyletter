@@ -3,7 +3,7 @@
 
 The checker below is independent of the sanitizer: it re-parses the output and
 looks for anything an HTML engine could execute or fetch. Skipped unless a
-python-manatools with YHtmlView is importable (ESPEDY_MANATOOLS_PATH).
+python-manatools with YHtmlView is importable (CYLETTER_MANATOOLS_PATH).
 """
 
 import os
@@ -17,7 +17,7 @@ import pytest
 
 
 def _find_manatools():
-    for c in (os.environ.get("ESPEDY_MANATOOLS_PATH"),
+    for c in (os.environ.get("CYLETTER_MANATOOLS_PATH"),
               str(Path.home() / "Workspace/python-manatools")):
         if c and (Path(c) / "manatools/aui/yui_html.py").exists():
             return c
@@ -26,7 +26,7 @@ def _find_manatools():
 
 MANATOOLS = _find_manatools()
 pytestmark = pytest.mark.skipif(MANATOOLS is None, reason="python-manatools with "
-                                "YHtmlView not found (set ESPEDY_MANATOOLS_PATH)")
+                                "YHtmlView not found (set CYLETTER_MANATOOLS_PATH)")
 if MANATOOLS:
     sys.path.insert(0, MANATOOLS)
     from manatools.aui.yui_html import sanitize_html  # noqa: E402

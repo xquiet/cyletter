@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=cyletter
+GenericName=Mail Client
+Comment=A classic, security-oriented IMAP/SMTP mail client
+Exec=cyletter gui
+Icon=mail-client
+Terminal=false
+Categories=Network;Email;
+Keywords=mail;email;imap;smtp;
+StartupNotify=true

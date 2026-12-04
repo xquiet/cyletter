@@ -13,12 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from espedy.app import cli, logsetup
-from espedy.app.config import Paths
-from espedy.app.logsetup import register_secret, run_async, setup_logging
-from espedy.app.secrets import MemoryStore
-from espedy.app.viewmodel import EventGuard, SyncRunner
-from espedy.core.store import kdf
+from cyletter.app import cli, logsetup
+from cyletter.app.config import Paths
+from cyletter.app.logsetup import register_secret, run_async, setup_logging
+from cyletter.app.secrets import MemoryStore
+from cyletter.app.viewmodel import EventGuard, SyncRunner
+from cyletter.core.store import kdf
 
 REPO = Path(__file__).resolve().parent.parent
 RECORD = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d "
@@ -46,38 +46,38 @@ def reset_logging(monkeypatch):
 
 @pytest.fixture
 def paths(tmp_path):
-    return Paths(tmp_path / "config.toml", tmp_path / "a.espedy")
+    return Paths(tmp_path / "config.toml", tmp_path / "a.cyletter")
 
 
 def read_log(paths):
     for h in logsetup._handlers:
         h.flush()
-    return (paths.log_dir / "espedy.log").read_text(encoding="utf-8")
+    return (paths.log_dir / "cyletter.log").read_text(encoding="utf-8")
 
 
 def test_paths_default_log_dir(tmp_path, monkeypatch):
-    monkeypatch.setenv("ESPEDY_HOME", str(tmp_path))
+    monkeypatch.setenv("CYLETTER_HOME", str(tmp_path))
     assert Paths.default().log_dir == tmp_path / "logs"
-    monkeypatch.delenv("ESPEDY_HOME")
+    monkeypatch.delenv("CYLETTER_HOME")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    assert Paths.default().log_dir == tmp_path / "state" / "espedy"
+    assert Paths.default().log_dir == tmp_path / "state" / "cyletter"
     assert Paths(tmp_path / "c.toml", tmp_path / "a").log_dir == tmp_path / "logs"
 
 
 def test_file_and_dir_are_private_whatever_the_umask(paths):
     old = os.umask(0)
     try:
-        assert setup_logging(paths) == paths.log_dir / "espedy.log"
-        logging.getLogger("espedy.test").info("hello")
+        assert setup_logging(paths) == paths.log_dir / "cyletter.log"
+        logging.getLogger("cyletter.test").info("hello")
     finally:
         os.umask(old)
     assert oct(paths.log_dir.stat().st_mode & 0o777) == "0o700"
-    assert oct((paths.log_dir / "espedy.log").stat().st_mode & 0o777) == "0o600"
+    assert oct((paths.log_dir / "cyletter.log").stat().st_mode & 0o777) == "0o600"
 
 
 def test_existing_loose_file_is_tightened(paths):
     paths.log_dir.mkdir(parents=True)
-    f = paths.log_dir / "espedy.log"
+    f = paths.log_dir / "cyletter.log"
     f.write_text("")
     f.chmod(0o644)
     setup_logging(paths)
@@ -86,25 +86,25 @@ def test_existing_loose_file_is_tightened(paths):
 
 def test_record_format(paths):
     setup_logging(paths)
-    logging.getLogger("espedy.core.sync.engine").info("folder %s: +%d", "INBOX", 3)
+    logging.getLogger("cyletter.core.sync.engine").info("folder %s: +%d", "INBOX", 3)
     line = read_log(paths).splitlines()[-1]
     assert RECORD.match(line), line
-    assert line.endswith("INFO  espedy.core.sync.engine [MainThread] folder INBOX: +3")
+    assert line.endswith("INFO  cyletter.core.sync.engine [MainThread] folder INBOX: +3")
 
 
 def test_level_filters(paths):
     setup_logging(paths, level="WARNING")
-    logging.getLogger("espedy.x").info("quiet")
-    logging.getLogger("espedy.x").warning("loud")
+    logging.getLogger("cyletter.x").info("quiet")
+    logging.getLogger("cyletter.x").warning("loud")
     text = read_log(paths)
     assert "quiet" not in text and "loud" in text
 
 
 def test_hostile_text_stays_on_one_escaped_line(paths):
     setup_logging(paths)
-    hostile = ("Junk\r\n2026-01-01T00:00:00.000+00:00 INFO  espedy.fake [x] forged"
+    hostile = ("Junk\r\n2026-01-01T00:00:00.000+00:00 INFO  cyletter.fake [x] forged"
                "\x1b[31m\x1b]52;c;aGk=\x07\u2028\u202eevil\x85")
-    logging.getLogger("espedy.core.imap").warning("folder %s", hostile)
+    logging.getLogger("cyletter.core.imap").warning("folder %s", hostile)
     lines = read_log(paths).splitlines()
     forged = [l for l in lines if "forged" in l]
     assert len(forged) == 1 and RECORD.match(forged[0])
@@ -118,7 +118,7 @@ def test_traceback_lines_are_indented_and_escaped(paths):
     try:
         raise ValueError("bad reply\n2026-01-01T00:00:00.000+00:00 CRITICAL fake \x1b[2J")
     except ValueError:
-        logging.getLogger("espedy.x").exception("protocol trouble")
+        logging.getLogger("cyletter.x").exception("protocol trouble")
     lines = read_log(paths).splitlines()
     first = next(i for i, l in enumerate(lines) if "protocol trouble" in l)
     tail = lines[first + 1:]
@@ -132,9 +132,9 @@ def test_traceback_lines_are_indented_and_escaped(paths):
 def test_rotation(paths):
     setup_logging(paths, max_bytes=2000)
     for i in range(200):
-        logging.getLogger("espedy.x").info("line %d %s", i, "x" * 50)
-    files = sorted(p.name for p in paths.log_dir.iterdir() if p.name.startswith("espedy.log"))
-    assert files == ["espedy.log"] + ["espedy.log.%d" % i for i in range(1, 6)]
+        logging.getLogger("cyletter.x").info("line %d %s", i, "x" * 50)
+    files = sorted(p.name for p in paths.log_dir.iterdir() if p.name.startswith("cyletter.log"))
+    assert files == ["cyletter.log"] + ["cyletter.log.%d" % i for i in range(1, 6)]
     for name in files:
         assert (paths.log_dir / name).stat().st_size <= 2000
         assert oct((paths.log_dir / name).stat().st_mode & 0o777) == "0o600"
@@ -145,7 +145,7 @@ def test_unwritable_dir_falls_back_to_stderr(tmp_path, capsys):
     bad = Paths(tmp_path / "c.toml", tmp_path / "a", tmp_path / "file" / "logs")
     assert setup_logging(bad) is None
     assert logsetup.log_file() is None
-    logging.getLogger("espedy.x").info("still recorded")
+    logging.getLogger("cyletter.x").info("still recorded")
     err = capsys.readouterr().err
     assert "cannot write the log" in err and "logging to stderr" in err
     assert "still recorded" in err
@@ -153,7 +153,7 @@ def test_unwritable_dir_falls_back_to_stderr(tmp_path, capsys):
 
 def test_console_mirror(paths, capsys):
     setup_logging(paths, console=True)
-    logging.getLogger("espedy.x").info("both places")
+    logging.getLogger("cyletter.x").info("both places")
     assert "both places" in capsys.readouterr().err
     assert "both places" in read_log(paths)
 
@@ -162,7 +162,7 @@ def test_setup_twice_replaces_handlers(tmp_path, paths):
     setup_logging(paths)
     other = Paths(tmp_path / "b" / "c.toml", tmp_path / "b" / "a")
     setup_logging(other)
-    logging.getLogger("espedy.x").info("second profile")
+    logging.getLogger("cyletter.x").info("second profile")
     assert "second profile" in read_log(other)
     assert "second profile" not in read_log(paths)
 
@@ -172,7 +172,7 @@ def test_registered_secrets_are_redacted(paths):
     register_secret("hunter2-pass")
     register_secret(b"tok-abcdef")
     register_secret("ab")                       # too short to redact safely
-    log = logging.getLogger("espedy.x")
+    log = logging.getLogger("cyletter.x")
     log.info("login with %s", "hunter2-pass")
     try:
         raise RuntimeError("server said: tok-abcdef")
@@ -185,7 +185,7 @@ def test_registered_secrets_are_redacted(paths):
 
 def test_logging_errors_never_raise(paths):
     setup_logging(paths)
-    logging.getLogger("espedy.x").info("%d", "not a number")   # must not raise
+    logging.getLogger("cyletter.x").info("%d", "not a number")   # must not raise
     assert "unformattable" in read_log(paths)
 
 
@@ -204,7 +204,7 @@ def test_thread_exception_is_logged(paths, monkeypatch):
     t.start()
     t.join()
     text = read_log(paths)
-    assert "CRITICAL espedy [worker-7] unhandled exception in thread worker-7" in text
+    assert "CRITICAL cyletter [worker-7] unhandled exception in thread worker-7" in text
     assert "RuntimeError: worker died" in text
     assert len(seen) == 1                       # the previous hook still runs
 
@@ -225,7 +225,7 @@ def test_run_async_logs_unretrieved_task_exception(paths):
 
     assert run_async(main()) == 42
     text = read_log(paths)
-    assert "ERROR espedy.asyncio" in text
+    assert "ERROR cyletter.asyncio" in text
     assert "ValueError: nobody awaited me" in text
 
 
@@ -244,8 +244,8 @@ def _run_child(tmp_path, code):
     return subprocess.run(
         [sys.executable, "-c",
          "from pathlib import Path\n"
-         "from espedy.app.config import Paths\n"
-         "from espedy.app.logsetup import setup_logging\n"
+         "from cyletter.app.config import Paths\n"
+         "from cyletter.app.logsetup import setup_logging\n"
          "setup_logging(Paths(Path(%r) / 'c.toml', Path(%r) / 'a'))\n" % (
              str(tmp_path), str(tmp_path)) + code],
         env=env, capture_output=True, text=True, timeout=60)
@@ -255,8 +255,8 @@ def test_main_thread_exception_is_logged(tmp_path):
     r = _run_child(tmp_path, "raise LookupError('top level')\n")
     assert r.returncode == 1
     assert "LookupError: top level" in r.stderr          # previous hook kept
-    text = (tmp_path / "logs" / "espedy.log").read_text()
-    assert "CRITICAL espedy [MainThread] unhandled exception" in text
+    text = (tmp_path / "logs" / "cyletter.log").read_text()
+    assert "CRITICAL cyletter [MainThread] unhandled exception" in text
     assert "LookupError: top level" in text
 
 
@@ -269,8 +269,8 @@ def test_hard_crash_goes_to_crash_log(tmp_path):
 
 
 def test_cli_internal_error(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
-    paths = Paths(tmp_path / "config.toml", tmp_path / "a.espedy")
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw")
+    paths = Paths(tmp_path / "config.toml", tmp_path / "a.cyletter")
     assert cli.main(["init"], paths=paths, secrets=MemoryStore(), out=lambda *a: None) == 0
 
     def broken(self):
@@ -278,18 +278,18 @@ def test_cli_internal_error(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.App, "folders", broken)
     assert cli.main(["folders"], paths=paths, secrets=MemoryStore()) == 2
     err = capsys.readouterr().err
-    assert "espedy: internal error, see %s" % (paths.log_dir / "espedy.log") in err
+    assert "cyletter: internal error, see %s" % (paths.log_dir / "cyletter.log") in err
     assert "Traceback" not in err
     text = read_log(paths)
     assert "command folders" in text
-    assert "ERROR espedy.app.cli [MainThread] internal error" in text
+    assert "ERROR cyletter.app.cli [MainThread] internal error" in text
     assert "ZeroDivisionError: oops" in text
 
 
 def test_cli_known_error_logged_without_traceback(tmp_path, capsys):
-    paths = Paths(tmp_path / "config.toml", tmp_path / "a.espedy")
+    paths = Paths(tmp_path / "config.toml", tmp_path / "a.cyletter")
     assert cli.main(["folders"], paths=paths, secrets=MemoryStore()) == 1
-    assert "espedy:" in capsys.readouterr().err
+    assert "cyletter:" in capsys.readouterr().err
     lines = read_log(paths).splitlines()
     errors = [i for i, l in enumerate(lines) if " ERROR " in l]
     assert len(errors) == 1
@@ -346,16 +346,16 @@ def test_sync_runner_logs_failure(paths):
 def test_session_is_recorded_without_secrets_or_mail(tmp_path, monkeypatch):
     from tests.test_cli import MAIL, ServerThread
     home = tmp_path / "home"
-    monkeypatch.setenv("ESPEDY_HOME", str(home))
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw-77")
-    monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "imap-pw-1234")
+    monkeypatch.setenv("CYLETTER_HOME", str(home))
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw-77")
+    monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "imap-pw-1234")
     secrets = MemoryStore()
 
     def run(*argv):
         return cli.main(list(argv), paths=Paths.default(), secrets=secrets,
                         out=lambda *a: None)
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         server.srv.users["ada"] = server.smtp.users["ada"] = "imap-pw-1234"
         server.deliver("INBOX", MAIL)
         assert run("init") == 0
@@ -367,7 +367,7 @@ def test_session_is_recorded_without_secrets_or_mail(tmp_path, monkeypatch):
         assert run("compose", "--to", "bob@x.org", "--subject", "Secret plans",
                    "-m", "Meet at noon") == 0
         assert run("sync") == 0
-    text = (home / "logs" / "espedy.log").read_text()
+    text = (home / "logs" / "cyletter.log").read_text()
     for expected in ("created archive", "opened archive", "connecting to 127.0.0.1",
                      "certificate", "logged in as 'ada' (LOGIN)", "sync started",
                      "'INBOX': full listing, +1 -0", "outbox 1: sending, 1 recipient(s)",
@@ -382,25 +382,25 @@ def test_session_is_recorded_without_secrets_or_mail(tmp_path, monkeypatch):
 def test_refused_login_is_recorded(tmp_path, monkeypatch):
     from tests.test_cli import ServerThread
     home = tmp_path / "home"
-    monkeypatch.setenv("ESPEDY_HOME", str(home))
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
-    monkeypatch.setenv("ESPEDY_IMAP_PASSWORD", "hunter2-wrong-password")
+    monkeypatch.setenv("CYLETTER_HOME", str(home))
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw")
+    monkeypatch.setenv("CYLETTER_IMAP_PASSWORD", "hunter2-wrong-password")
     secrets = MemoryStore()
     with ServerThread(tmp_path) as server:
-        monkeypatch.setenv("ESPEDY_CAFILE", str(server.cafile))
+        monkeypatch.setenv("CYLETTER_CAFILE", str(server.cafile))
         for argv in (["init"], ["account", "add", "home", "--host", "127.0.0.1",
                                 "--user", "ada", "--port", str(server.srv.port)]):
             assert cli.main(argv, paths=Paths.default(), secrets=secrets,
                             out=lambda *a: None) == 0
         assert cli.main(["sync"], paths=Paths.default(), secrets=secrets,
                         out=lambda *a: None) == 1
-    text = (home / "logs" / "espedy.log").read_text()
+    text = (home / "logs" / "cyletter.log").read_text()
     assert "login as 'ada' refused (LOGIN): NO bad credentials" in text
     assert "hunter2" not in text
 
 
 def test_untrusted_certificate_is_recorded(paths, tmp_path):
-    from espedy.core.imap import ImapClient
+    from cyletter.core.imap import ImapClient
     from tests.fakeimap import FakeImapServer, make_tls_contexts
     setup_logging(paths)
     ctx_server, _ = make_tls_contexts(tmp_path)
@@ -418,7 +418,7 @@ def test_untrusted_certificate_is_recorded(paths, tmp_path):
 
 
 def test_protocol_error_logs_the_escaped_line(paths):
-    from espedy.core.imap import ImapClient, ProtocolError
+    from cyletter.core.imap import ImapClient, ProtocolError
     setup_logging(paths)
 
     async def main():
@@ -443,20 +443,20 @@ def test_protocol_error_logs_the_escaped_line(paths):
 
 
 def test_archive_open_and_wrong_passphrase(paths):
-    from espedy.core.store import Archive, WrongPassphrase
+    from cyletter.core.store import Archive, WrongPassphrase
     setup_logging(paths)
     Archive.create(paths.archive, "right-pass").close()
     with pytest.raises(WrongPassphrase):
         Archive.open(paths.archive, "wrong-pass")
     Archive.open(paths.archive, "right-pass").close()
     text = read_log(paths)
-    assert "WARNING espedy.core.store.archive" in text and "wrong passphrase" in text
+    assert "WARNING cyletter.core.store.archive" in text and "wrong passphrase" in text
     assert "opened archive" in text and "KDF profile 1" in text
     assert "right-pass" not in text and "wrong-pass" not in text
 
 
 def test_keyring_backend_skipped_once(paths):
-    from espedy.app.secrets import KeyringStore
+    from cyletter.app.secrets import KeyringStore
     setup_logging(paths)
 
     class Broken:
@@ -489,8 +489,8 @@ def test_keyring_backend_skipped_once(paths):
 # -- switches ------------------------------------------------------------------
 
 def test_level_priority(tmp_path, monkeypatch):
-    from espedy.app.config import Preferences, save_preferences
-    from espedy.app.logsetup import choose_level
+    from cyletter.app.config import Preferences, save_preferences
+    from cyletter.app.logsetup import choose_level
     cfg = tmp_path / "config.toml"
     assert choose_level(None, cfg) == ("INFO", None)            # no file at all
     save_preferences(cfg, Preferences(log_level="WARNING"))
@@ -500,7 +500,7 @@ def test_level_priority(tmp_path, monkeypatch):
     assert choose_level("ERROR", cfg) == ("ERROR", None)
     monkeypatch.setenv(logsetup.LEVEL_ENV, "chatty")
     level, problem = choose_level(None, cfg)
-    assert level == "WARNING" and "ESPEDY_LOG_LEVEL=CHATTY ignored" in problem
+    assert level == "WARNING" and "CYLETTER_LOG_LEVEL=CHATTY ignored" in problem
     cfg.write_text("[preferences]\nlog_level = \"LOUD\"\n")     # broken config: default
     monkeypatch.delenv(logsetup.LEVEL_ENV)
     assert choose_level(None, cfg) == ("INFO", None)
@@ -513,7 +513,7 @@ def test_log_file_override(tmp_path, monkeypatch, paths):
     target = shared / "debug.log"
     monkeypatch.setenv(logsetup.FILE_ENV, str(target))
     assert setup_logging(paths) == target
-    logging.getLogger("espedy.x").info("over here")
+    logging.getLogger("cyletter.x").info("over here")
     for h in logsetup._handlers:
         h.flush()
     assert "over here" in target.read_text()
@@ -526,8 +526,8 @@ def test_log_file_override(tmp_path, monkeypatch, paths):
 
 
 def test_cli_switches(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ESPEDY_PASSPHRASE", "archive-pw")
-    paths = Paths(tmp_path / "config.toml", tmp_path / "a.espedy")
+    monkeypatch.setenv("CYLETTER_PASSPHRASE", "archive-pw")
+    paths = Paths(tmp_path / "config.toml", tmp_path / "a.cyletter")
 
     def run(*argv):
         return cli.main(list(argv), paths=paths, secrets=MemoryStore(),
@@ -553,7 +553,7 @@ def test_cli_switches(tmp_path, monkeypatch, capsys):
 
 def test_capture_gets_info_while_file_records_warnings(paths):
     setup_logging(paths, level="WARNING")
-    log = logging.getLogger("espedy.core.sync.engine")
+    log = logging.getLogger("cyletter.core.sync.engine")
     with logsetup.capture() as lines:
         log.info("'INBOX': full listing, +3 -0")
         log.debug("not in the report")
@@ -561,7 +561,7 @@ def test_capture_gets_info_while_file_records_warnings(paths):
         try:
             raise ConnectionError("server went away")
         except ConnectionError:
-            logging.getLogger("espedy.app.viewmodel").exception("syncing failed")
+            logging.getLogger("cyletter.app.viewmodel").exception("syncing failed")
     log.warning("after the run")
     lines = list(lines)
     assert len(lines) == 3
@@ -577,7 +577,7 @@ def test_capture_redacts(paths):
     setup_logging(paths)
     register_secret("capture-secret")
     with logsetup.capture() as lines:
-        logging.getLogger("espedy.x").warning("echo capture-secret")
+        logging.getLogger("cyletter.x").warning("echo capture-secret")
     assert list(lines)[0].endswith("echo ***")
 
 
@@ -585,13 +585,13 @@ def test_set_level_applies_at_once(paths):
     setup_logging(paths, level="ERROR")
     logsetup.set_level("DEBUG")
     assert logsetup.current_level() == "DEBUG"
-    logging.getLogger("espedy.x").debug("now visible")
+    logging.getLogger("cyletter.x").debug("now visible")
     assert "now visible" in read_log(paths)
 
 
 def test_outbox_failure_hides_addresses(paths):
-    from espedy.core.smtp import SmtpPermanent
-    from espedy.core.smtp.outbox import send_outbox
+    from cyletter.core.smtp import SmtpPermanent
+    from cyletter.core.smtp.outbox import send_outbox
 
     class Archive:
         def outbox_items(self, account_id, state):
@@ -620,11 +620,11 @@ def test_outbox_failure_hides_addresses(paths):
 
 
 def test_account_setup_and_gui_side_records(paths, monkeypatch):
-    from espedy.app import accountsetup
+    from cyletter.app import accountsetup
     setup_logging(paths, level="DEBUG")
     accountsetup.guess("someone@example.org")
     accountsetup.guess("someone@gmail.com")
-    from espedy.app.config import AccountConfig, load_accounts, save_accounts
+    from cyletter.app.config import AccountConfig, load_accounts, save_accounts
     save_accounts(paths.config_file, [AccountConfig("a", "imap.example.org", "u")])
     assert len(load_accounts(paths.config_file)) == 1
     text = read_log(paths)

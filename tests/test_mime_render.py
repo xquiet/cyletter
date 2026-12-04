@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from email.message import EmailMessage
 
-from espedy.core.mime import render_message
+from cyletter.core.mime import render_message
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
 

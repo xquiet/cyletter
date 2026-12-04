@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def _manatools_path():
-    cands = [os.environ.get("ESPEDY_MANATOOLS_PATH"),
+    cands = [os.environ.get("CYLETTER_MANATOOLS_PATH"),
              str(Path.home() / "Workspace/python-manatools")]
     for c in cands:
         if c and (Path(c) / "manatools/aui/yui_html.py").exists():
@@ -20,7 +20,7 @@ def _manatools_path():
 
 @pytest.mark.skipif(_manatools_path() is None,
                     reason="python-manatools with YHtmlView not found "
-                           "(set ESPEDY_MANATOOLS_PATH)")
+                           "(set CYLETTER_MANATOOLS_PATH)")
 def test_main_window_on_web_backend():
     env = dict(os.environ, PYTHONPATH=_manatools_path())
     proc = subprocess.run([sys.executable, str(HERE / "gui_web_smoke.py")],
@@ -30,7 +30,7 @@ def test_main_window_on_web_backend():
 
 @pytest.mark.skipif(_manatools_path() is None,
                     reason="python-manatools with YHtmlView not found "
-                           "(set ESPEDY_MANATOOLS_PATH)")
+                           "(set CYLETTER_MANATOOLS_PATH)")
 def test_passphrase_prompt_is_a_modal_in_the_page():
     env = dict(os.environ, PYTHONPATH=_manatools_path())
     proc = subprocess.run([sys.executable, str(HERE / "gui_passphrase_smoke.py")],

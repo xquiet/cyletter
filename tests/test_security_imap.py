@@ -8,13 +8,13 @@ import ssl
 
 import pytest
 
-from espedy.core.imap import (ImapClient, ImapError, InsecureConnection,
+from cyletter.core.imap import (ImapClient, ImapError, InsecureConnection,
                               ProtocolError)
-from espedy.core.imap import client as client_mod
-from espedy.core.imap.parser import fetch_dict, parse_response, parse_uid_set
+from cyletter.core.imap import client as client_mod
+from cyletter.core.imap.parser import fetch_dict, parse_response, parse_uid_set
 from tests.fakeimap import FakeImapServer, make_tls_contexts
 
-ITER = int(os.environ.get("ESPEDY_FUZZ_ITERATIONS", "4000"))
+ITER = int(os.environ.get("CYLETTER_FUZZ_ITERATIONS", "4000"))
 
 CORPUS = [
     ('* OK [CAPABILITY IMAP4rev1 IDLE UIDPLUS] ready', []),
@@ -179,7 +179,7 @@ def test_chaos_server_never_crashes_client():
                 await c.close()
 
     async def main():
-        for seed in range(int(os.environ.get("ESPEDY_CHAOS_SESSIONS", "150"))):
+        for seed in range(int(os.environ.get("CYLETTER_CHAOS_SESSIONS", "150"))):
             await one(rnd.randrange(10 ** 9))
     run(main(), 180)
     assert unexpected == [], unexpected[:5]

@@ -8,10 +8,10 @@ import time
 
 import pytest
 
-from espedy.core.mime import ComposeError, Draft, build_message, render_message
-from espedy.core.store.mimeinfo import parse_info
+from cyletter.core.mime import ComposeError, Draft, build_message, render_message
+from cyletter.core.store.mimeinfo import parse_info
 
-ITER = int(os.environ.get("ESPEDY_FUZZ_ITERATIONS", "4000"))
+ITER = int(os.environ.get("CYLETTER_FUZZ_ITERATIONS", "4000"))
 LIMIT_S = 5.0
 
 
@@ -144,7 +144,7 @@ def test_compose_never_emits_extra_headers():
 def test_tag_stripping_is_linear_on_hostile_html(piece):
     """1 MB of an unclosed tag start took minutes when the patterns scanned
     to the end of the text from every "<"."""
-    from espedy.core.mime.render import html_to_text
+    from cyletter.core.mime.render import html_to_text
     markup = piece * (1_000_000 // len(piece))
     _, spent = timed(html_to_text, markup)
     assert spent < 2.0, spent
@@ -156,7 +156,7 @@ def test_tag_stripping_is_linear_on_hostile_html(piece):
 
 
 def test_html_to_text_drops_script_and_style_blocks():
-    from espedy.core.mime.render import html_to_text
+    from cyletter.core.mime.render import html_to_text
     assert html_to_text(
         "<p>Hi <b>there</b></p><STYLE type=x>p{color:red}</style >"
         "<script>alert(1)</script>after<br>line") == "Hi there\nafter\nline"
