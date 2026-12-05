@@ -33,6 +33,17 @@ LIVE_REFRESH = 1.5      # seconds between list redraws while a sync runs
 
 SAVED_DRAFT = -1        # _compose_dialog: kept in Drafts instead of queued
 
+QUICK_ICON = 32         # pixels, the quick bar icons
+# The quick bar under the menu: (label, icon, tooltip, action).
+QUICK_BAR = (
+    ("New message", "mail-message-new", "Write a new message", "new"),
+    ("Reply", "mail-reply-sender", "Reply to the sender", "reply"),
+    ("Sync now", "mail-send-receive", "Send waiting mail and fetch new mail", "sync"),
+    ("Spam", "mail-mark-junk", "Move the message to the Junk folder", "spam"),
+    ("Delete", "edit-delete", "Delete the message", "delete"),
+    ("New archive", "document-new", "Create a new local archive", "newlocal"),
+)
+
 TRACE_WARNING = (
     "The protocol trace is on (CYLETTER_IMAP_TRACE).\n"
     "Every line exchanged with your mail servers goes to the log file.\n"
@@ -94,56 +105,68 @@ class MainWindow:
         root = f.createVBox(self.dlg)
 
         bar = f.createMenuBar(root)
-        file_menu = bar.addMenu("&File")
-        self.mi_sync = bar.addItem(file_menu, "&Sync now", icon_name="mail-send-receive")
-        self.mi_report = bar.addItem(file_menu, "Sync &report", icon_name="view-list-text")
-        self.mi_logdir = bar.addItem(file_menu, "Open &log folder", icon_name="folder-open")
-        self.mi_addacc = bar.addItem(file_menu, "&Add account...", icon_name="list-add")
-        self.mi_accounts = bar.addItem(file_menu, "A&ccounts...",
+        file_menu = bar.addMenu("File")
+        self.mi_sync = bar.addItem(file_menu, "Sync now", icon_name="mail-send-receive")
+        self.mi_report = bar.addItem(file_menu, "Sync report", icon_name="view-list-text")
+        self.mi_logdir = bar.addItem(file_menu, "Open log folder", icon_name="folder-open")
+        self.mi_addacc = bar.addItem(file_menu, "Add account...", icon_name="list-add")
+        self.mi_accounts = bar.addItem(file_menu, "Accounts...",
                                        icon_name="system-users")
-        self.mi_prefs = bar.addItem(file_menu, "&Preferences...",
+        self.mi_prefs = bar.addItem(file_menu, "Preferences...",
                                     icon_name="preferences-system")
-        self.mi_quit = bar.addItem(file_menu, "&Quit", icon_name="application-exit")
-        loc_menu = bar.addMenu("&Local")
-        self.mi_newlocal = bar.addItem(loc_menu, "New local &archive...",
+        self.mi_quit = bar.addItem(file_menu, "Quit", icon_name="application-exit")
+        loc_menu = bar.addMenu("Local")
+        self.mi_newlocal = bar.addItem(loc_menu, "New local archive...",
                                        icon_name="folder-new")
-        self.mi_newfolder = bar.addItem(loc_menu, "New &folder...",
+        self.mi_newfolder = bar.addItem(loc_menu, "New folder...",
                                         icon_name="folder-new")
-        self.mi_rename = bar.addItem(loc_menu, "&Rename...", icon_name="edit-rename")
-        self.mi_dellocal = bar.addItem(loc_menu, "&Delete...", icon_name="edit-delete")
-        self.mi_export = bar.addItem(loc_menu, "&Export to a file...",
+        self.mi_rename = bar.addItem(loc_menu, "Rename...", icon_name="edit-rename")
+        self.mi_dellocal = bar.addItem(loc_menu, "Delete...", icon_name="edit-delete")
+        self.mi_export = bar.addItem(loc_menu, "Export to a file...",
                                      icon_name="document-export")
-        self.mi_import = bar.addItem(loc_menu, "&Import from a file...",
+        self.mi_import = bar.addItem(loc_menu, "Import from a file...",
                                      icon_name="document-import")
-        self.mi_attach = bar.addItem(loc_menu, "&Open archive file (read-only)...",
+        self.mi_attach = bar.addItem(loc_menu, "Open archive file (read-only)...",
                                      icon_name="document-open")
-        self.mi_detach = bar.addItem(loc_menu, "&Close archive file",
+        self.mi_detach = bar.addItem(loc_menu, "Close archive file",
                                      icon_name="document-close")
-        msg_menu = bar.addMenu("&Message")
-        self.mi_window = bar.addItem(msg_menu, "&Open in a window",
+        msg_menu = bar.addMenu("Message")
+        self.mi_window = bar.addItem(msg_menu, "Open in a window",
                                      icon_name="window-new")
-        self.mi_unread = bar.addItem(msg_menu, "Mark as &unread", icon_name="mail-mark-unread")
-        self.mi_read = bar.addItem(msg_menu, "Mark as &read", icon_name="mail-mark-read")
-        self.mi_flag = bar.addItem(msg_menu, "&Flag / unflag", icon_name="mail-mark-important")
+        self.mi_unread = bar.addItem(msg_menu, "Mark as unread", icon_name="mail-mark-unread")
+        self.mi_read = bar.addItem(msg_menu, "Mark as read", icon_name="mail-mark-read")
+        self.mi_flag = bar.addItem(msg_menu, "Flag / unflag", icon_name="mail-mark-important")
         # also here, not only on right-click: reachable from the keyboard
         # and with a python-manatools that has no context menus
-        self.mi_search = bar.addItem(msg_menu, "&Search all mail...",
+        self.mi_search = bar.addItem(msg_menu, "Search all mail...",
                                      icon_name="edit-find")
-        self.mi_move = bar.addItem(msg_menu, "&Move to...", icon_name="go-jump")
-        self.mi_copy = bar.addItem(msg_menu, "&Copy to...", icon_name="edit-copy")
-        self.mi_delete = bar.addItem(msg_menu, "&Delete", icon_name="edit-delete")
-        new_menu = bar.addMenu("&Compose")
-        self.mi_new = bar.addItem(new_menu, "&New message", icon_name="mail-message-new")
-        self.mi_reply = bar.addItem(new_menu, "&Reply", icon_name="mail-reply-sender")
-        self.mi_replyall = bar.addItem(new_menu, "Reply to &all", icon_name="mail-reply-all")
-        self.mi_forward = bar.addItem(new_menu, "&Forward", icon_name="mail-forward")
-        self.mi_edit = bar.addItem(new_menu, "&Edit draft / as new",
+        self.mi_move = bar.addItem(msg_menu, "Move to...", icon_name="go-jump")
+        self.mi_copy = bar.addItem(msg_menu, "Copy to...", icon_name="edit-copy")
+        self.mi_spam = bar.addItem(msg_menu, "Mark as spam", icon_name="mail-mark-junk")
+        self.mi_delete = bar.addItem(msg_menu, "Delete", icon_name="edit-delete")
+        new_menu = bar.addMenu("Compose")
+        self.mi_new = bar.addItem(new_menu, "New message", icon_name="mail-message-new")
+        self.mi_reply = bar.addItem(new_menu, "Reply", icon_name="mail-reply-sender")
+        self.mi_replyall = bar.addItem(new_menu, "Reply to all", icon_name="mail-reply-all")
+        self.mi_forward = bar.addItem(new_menu, "Forward", icon_name="mail-forward")
+        self.mi_edit = bar.addItem(new_menu, "Edit draft / as new",
                                    icon_name="document-edit")
-        self.mi_outbox = bar.addItem(new_menu, "&Outbox...", icon_name="mail-queue")
-        help_menu = bar.addMenu("&Help")
-        self.mi_manual = bar.addItem(help_menu, "&Manual", icon_name="help-contents")
-        self.mi_credits = bar.addItem(help_menu, "&Credits...", icon_name="help-about")
-        self.mi_about = bar.addItem(help_menu, "&About cyletter...", icon_name="help-about")
+        self.mi_outbox = bar.addItem(new_menu, "Outbox...", icon_name="mail-queue")
+        help_menu = bar.addMenu("Help")
+        self.mi_manual = bar.addItem(help_menu, "Manual", icon_name="help-contents")
+        self.mi_credits = bar.addItem(help_menu, "Credits...", icon_name="help-about")
+        self.mi_about = bar.addItem(help_menu, "About cyletter...", icon_name="help-about")
+
+        # Quick bar: the most used commands as big buttons. Each one does
+        # what its menu item does (see `handle`).
+        quick = f.createHBox(root)
+        self.quick = {}
+        for label, icon, tip, action in QUICK_BAR:
+            btn = f.createPushButton(quick, label)
+            btn.setIcon(icon)
+            btn.setHelpText(tip)
+            self.quick[btn] = action
+        f.createHStretch(quick)
 
         split = f.createPaned(root, yui.YUIDimension.YD_HORIZ)
         left = f.createVBox(split)
@@ -169,25 +192,25 @@ class MainWindow:
             self.tree.setNotifyContextMenu(True)
         more = f.createHBox(top)
         self.btn_older = f.createPushButton(
-            more, "Load %d ol&der messages" % WINDOW)   # Alt+L is the Local menu
+            more, "Load %d older messages" % WINDOW)
         self.btn_older.setEnabled(False)
         f.createHStretch(more)
 
         bottom = f.createVBox(right)
         opts = f.createHBox(bottom)
-        self.chk_plain = f.createCheckBox(opts, "Plain &text", False)
+        self.chk_plain = f.createCheckBox(opts, "Plain text", False)
         self.chk_plain.setNotify(True)
-        self.btn_remote = f.createPushButton(opts, "Load &remote content")
+        self.btn_remote = f.createPushButton(opts, "Load remote content")
         self.btn_remote.setEnabled(False)
-        self.btn_remote_sender = f.createPushButton(opts, "Always for this &sender")
+        self.btn_remote_sender = f.createPushButton(opts, "Always for this sender")
         self.btn_remote_sender.setEnabled(False)
         # says why pictures are missing; the enabled button alone does not
         self.lbl_remote = f.createLabel(opts, "")
         f.createHStretch(opts)
         att_row = f.createHBox(bottom)
         self.cmb_att = f.createComboBox(att_row, "Attachments")
-        self.btn_att_save = f.createPushButton(att_row, "Sa&ve...")
-        self.btn_att_open = f.createPushButton(att_row, "&Open")
+        self.btn_att_save = f.createPushButton(att_row, "Save...")
+        self.btn_att_open = f.createPushButton(att_row, "Open")
         for w in (self.cmb_att, self.btn_att_save, self.btn_att_open):
             w.setEnabled(False)
         # Headers and body are two views, two documents: nothing the mail
@@ -376,7 +399,7 @@ class MainWindow:
         if is_risky(att.name) and not self._popup(
                 "'%s' can run code or scripts when opened.\n\nOnly open it if "
                 "you trust the sender. Open anyway?" % safe_label(att.name, 80),
-                "&Open anyway"):
+                "Open anyway"):
             return
         try:
             path = self.temp.write(att)
@@ -402,7 +425,7 @@ class MainWindow:
 
     # -- popups ------------------------------------------------------------
 
-    def _popup(self, message, ok="&OK", cancel="&Cancel", password=False,
+    def _popup(self, message, ok="OK", cancel="Cancel", password=False,
                label=None):
         """cancel=None makes an information box with a single button.
         *label* adds an input field (hidden input with *password*).
@@ -448,7 +471,7 @@ class MainWindow:
         text = "Open this link in your browser?\n\n%s\n" % info.shown
         if info.warnings:
             text += "\nWarning:\n" + "\n".join("- " + w for w in info.warnings)
-        if self._popup(text, "&Open"):
+        if self._popup(text, "Open"):
             webbrowser.open(info.url)
 
     # -- help --------------------------------------------------------------
@@ -476,7 +499,7 @@ class MainWindow:
         view.setHtml(html)
         row = f.createHBox(box)
         f.createHStretch(row)
-        b_close = f.createPushButton(row, "C&lose")
+        b_close = f.createPushButton(row, "Close")
         b_close.setDefault(True)
         while True:
             ev = dlg.waitForEvent()
@@ -507,7 +530,7 @@ class MainWindow:
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         opts = f.createHBox(box)
-        b_remote = f.createPushButton(opts, "Load &remote content")
+        b_remote = f.createPushButton(opts, "Load remote content")
         lbl_remote = f.createLabel(opts, "")
         f.createHStretch(opts)
         cmb = b_save = b_open = None
@@ -515,8 +538,8 @@ class MainWindow:
             att_row = f.createHBox(box)
             cmb = f.createComboBox(att_row, "Attachments")
             cmb.addItems([YItem(lbl) for lbl in self.vm.attachment_labels(r)])
-            b_save = f.createPushButton(att_row, "Sa&ve...")
-            b_open = f.createPushButton(att_row, "&Open")
+            b_save = f.createPushButton(att_row, "Save...")
+            b_open = f.createPushButton(att_row, "Open")
         try:
             area = f.createMinSize(box, 800, 600)
         except Exception:               # not every back end sizes popups
@@ -537,11 +560,11 @@ class MainWindow:
         b_remote.setEnabled(blocked)
         lbl_remote.setText(self.REMOTE_BLOCKED if blocked else "")
         row = f.createHBox(box)
-        compose = {f.createPushButton(row, "&Reply"): "reply",
-                   f.createPushButton(row, "Reply to &all"): "replyall",
-                   f.createPushButton(row, "&Forward"): "forward"}
+        compose = {f.createPushButton(row, "Reply"): "reply",
+                   f.createPushButton(row, "Reply to all"): "replyall",
+                   f.createPushButton(row, "Forward"): "forward"}
         f.createHStretch(row)
-        b_close = f.createPushButton(row, "C&lose")
+        b_close = f.createPushButton(row, "Close")
         b_close.setDefault(True)
         then = None
         while True:
@@ -580,7 +603,7 @@ class MainWindow:
             self.sync_log, logsetup.problems(self.sync_log)))
 
     def show_credits(self):
-        self._popup(about.credits_text(), "&Close", cancel=None)
+        self._popup(about.credits_text(), "Close", cancel=None)
 
     def show_about(self):
         """manatools' About dialog, fed with cyletter's metadata."""
@@ -595,7 +618,7 @@ class MainWindow:
         except ImportError:
             self._popup("%s %s\n\n%s\n\nLicence: %s" % (
                 about.NAME, about.version(), about.DESCRIPTION, about.LICENSE),
-                "&Close", cancel=None)
+                "Close", cancel=None)
             return
         AboutDialog()
 
@@ -661,7 +684,7 @@ class MainWindow:
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         f.createLabel(box, "Accounts")
-        combo = f.createComboBox(box, "&Account")
+        combo = f.createComboBox(box, "Account")
 
         def fill():
             combo.deleteAllItems()
@@ -669,11 +692,11 @@ class MainWindow:
         fill()
         note = f.createLabel(box, "")
         row = f.createHBox(box)
-        b_pw = f.createPushButton(row, "Change &password...")
-        b_sign = f.createPushButton(row, "&Sign in again")
-        b_remove = f.createPushButton(row, "&Remove...")
+        b_pw = f.createPushButton(row, "Change password...")
+        b_sign = f.createPushButton(row, "Sign in again")
+        b_remove = f.createPushButton(row, "Remove...")
         f.createHStretch(row)
-        b_close = f.createPushButton(row, "&Close")
+        b_close = f.createPushButton(row, "Close")
         actions = {b_pw: self.change_password, b_sign: self.sign_in_again,
                    b_remove: self.remove_account}
         while True:
@@ -726,7 +749,7 @@ class MainWindow:
             return "%s has no password here: use Sign in again" % acc.name
         password = self._popup(
             "New password for %s\nIt is tried on %s before it is stored."
-            % (acc.name, acc.host), "&Save", password=True, label="Password")
+            % (acc.name, acc.host), "Save", password=True, label="Password")
         if not password:
             return None
         _done, exc = self._run_blocking(
@@ -766,7 +789,7 @@ class MainWindow:
         if unsent:
             text += ("\n%d message(s) in the outbox were not sent yet and "
                      "are lost." % unsent)
-        if not self._popup(text, "&Remove"):
+        if not self._popup(text, "Remove"):
             return None
         try:
             app.account_remove(acc.name, force=True)
@@ -815,7 +838,7 @@ class MainWindow:
             self.set_status(str(exc))
             return
         name = self._popup("New name for %s\n(letters, digits, spaces and - _ .)"
-                           % old, "&Rename", label="Name")
+                           % old, "Rename", label="Name")
         if name is None:
             return
         try:
@@ -845,7 +868,7 @@ class MainWindow:
             what = "the folder %s" % name
         if not self._popup("Delete %s and %d message(s)?\nThis mail is only "
                            "here: it cannot be brought back." % (what, messages),
-                           "&Delete"):
+                           "Delete"):
             return
         gone = self.current_folder in self.vm.node_folder_ids(node)
         try:
@@ -866,7 +889,7 @@ class MainWindow:
         path = self.ui.app().askForExistingFile("", "*.cyletter", "Open archive file")
         if not path:
             return
-        pw = self._popup("Passphrase of the archive file", "&Open", password=True)
+        pw = self._popup("Passphrase of the archive file", "Open", password=True)
         if pw is None:
             return
         register_secret(pw)
@@ -901,19 +924,19 @@ class MainWindow:
         def add(label, icon, fn):
             actions[id(root.addItem(label, icon_name=icon))] = fn
         if node is not None and node.slot:
-            add("&Close archive file", "document-close", self.act_detach_archive)
+            add("Close archive file", "document-close", self.act_detach_archive)
         elif node is not None and node.kind == "local":
-            add("New &folder...", "folder-new", self.act_new_local_folder)
-            add("&Rename...", "edit-rename", self.act_rename_local)
+            add("New folder...", "folder-new", self.act_new_local_folder)
+            add("Rename...", "edit-rename", self.act_rename_local)
             if node.folder_id is None:
-                add("&Export to a file...", "document-export",
+                add("Export to a file...", "document-export",
                     self.act_export_local_archive)
-            add("&Delete...", "edit-delete", self.act_delete_local)
+            add("Delete...", "edit-delete", self.act_delete_local)
         else:
-            add("New local &archive...", "folder-new", self.act_new_local_archive)
-            add("&Import from a file...", "document-import",
+            add("New local archive...", "folder-new", self.act_new_local_archive)
+            add("Import from a file...", "document-import",
                 self.act_import_local_archive)
-            add("&Open archive file (read-only)...", "document-open",
+            add("Open archive file (read-only)...", "document-open",
                 self.act_attach_archive)
         self.ctx_root, self.ctx_actions, self.ctx_message = root, actions, None
         if not self.ui.app().openContextMenu(root):
@@ -921,7 +944,7 @@ class MainWindow:
 
     def act_new_local_archive(self):
         name = self._popup("Name of the new local archive\n"
-                           "(letters, digits, spaces and - _ .)", "&Create",
+                           "(letters, digits, spaces and - _ .)", "Create",
                            label="Name")
         if name is None:
             return
@@ -941,7 +964,7 @@ class MainWindow:
             self.set_status("select a local archive or one of its folders first")
             return
         name = self._popup("Name of the new folder\n"
-                           "(letters, digits, spaces and - _ .)", "&Create",
+                           "(letters, digits, spaces and - _ .)", "Create",
                            label="Name")
         if name is None:
             return
@@ -974,7 +997,7 @@ class MainWindow:
                 "Passphrase for the exported archive (at least %d characters).\n"
                 "It is not stored anywhere: without it the file cannot be "
                 "opened.%s" % (local.MIN_PASSPHRASE, note),
-                "&Next", password=True)
+                "Next", password=True)
             if pw is None:
                 return
             register_secret(pw)
@@ -983,7 +1006,7 @@ class MainWindow:
             except local.WeakPassphrase as exc:
                 note = "\n\n%s" % exc
                 continue
-            again = self._popup("Repeat the passphrase", "&Export", password=True)
+            again = self._popup("Repeat the passphrase", "Export", password=True)
             if again is None:
                 return
             if again == pw:
@@ -1006,7 +1029,7 @@ class MainWindow:
                                                 "Import local archive")
         if not path:
             return
-        pw = self._popup("Passphrase of the archive file", "&Import", password=True)
+        pw = self._popup("Passphrase of the archive file", "Import", password=True)
         if pw is None:
             return
         register_secret(pw)
@@ -1019,7 +1042,7 @@ class MainWindow:
                 break
             name = self._popup("%s\nName to give the imported archive\n"
                                "(letters, digits, spaces and - _ .)" % exc,
-                               "&Import", label="Name")
+                               "Import", label="Name")
             if name is None:
                 return
         if exc is not None:
@@ -1073,10 +1096,10 @@ class MainWindow:
         err = f.createLabel(box, safe_label(error, 300) if error else "")
         row = f.createHBox(box)
         # "guess": nothing is looked up, the names come from the address
-        b_detect = f.createPushButton(row, "&Guess servers")
+        b_detect = f.createPushButton(row, "Guess servers")
         f.createHStretch(row)
-        b_add = f.createPushButton(row, "&Add")
-        b_cancel = f.createPushButton(row, "&Cancel")
+        b_add = f.createPushButton(row, "Add")
+        b_cancel = f.createPushButton(row, "Cancel")
 
         def sel(combo, labels):
             item = combo.selectedItem()
@@ -1147,7 +1170,7 @@ class MainWindow:
         box = f.createVBox(dlg)
         f.createLabel(box, safe_label(message, 300))
         shown = f.createLabel(box, "")
-        b_cancel = f.createPushButton(f.createHBox(box), "&Cancel")
+        b_cancel = f.createPushButton(f.createHBox(box), "Cancel")
         b_cancel.setEnabled(cancellable)
         out, log, cancel = {}, [], threading.Event()
 
@@ -1295,7 +1318,7 @@ class MainWindow:
                 # to the Trash can be taken out of it again
                 if self.vm.delete_is_final(mid) and not self._popup(
                         "Delete this message for good?\n"
-                        "It cannot be brought back.", "&Delete"):
+                        "It cannot be brought back.", "Delete"):
                     return
                 after = self._row_after(mid)
                 outcome = self.vm.delete(mid)
@@ -1303,6 +1326,12 @@ class MainWindow:
                 return self.after_change(
                     "message moved to Trash" if outcome == "trashed"
                     else "message deleted", then=after)
+            elif verb == "spam":
+                after = self._row_after(mid)
+                self.vm.mark_spam(mid)
+                self._forget(mid)
+                self._reselect()
+                return self.after_change("message moved to Junk", then=after)
             elif verb == "move":
                 off_server = self.vm.move_removes_from_server(mid, folder_id)
                 if off_server and not self._popup(
@@ -1310,7 +1339,7 @@ class MainWindow:
                         "It is removed from the server at the next sync (it "
                         "goes to the\nserver's Trash when the account has "
                         "one). The only copy you keep is the local one.",
-                        "&Move"):
+                        "Move"):
                     return
                 after = self._row_after(mid)
                 outcome = self.vm.move(mid, folder_id, remove_from_server=off_server)
@@ -1344,7 +1373,7 @@ class MainWindow:
             return
         fid = self.choose_folder(
             "Move the message to" if verb == "move" else "Copy the message to",
-            "&Move" if verb == "move" else "&Copy", targets)
+            "Move" if verb == "move" else "Copy", targets)
         if fid is not None:
             self.act_on_message(verb, mid, fid)
 
@@ -1361,7 +1390,7 @@ class MainWindow:
         combo.addItems([YItem(label) for label in labels])
         row = f.createHBox(box)
         b_ok = f.createPushButton(row, ok)
-        b_cancel = f.createPushButton(row, "&Cancel")
+        b_cancel = f.createPushButton(row, "Cancel")
         b_ok.setDefault(True)
         chosen = None
         while True:
@@ -1405,21 +1434,21 @@ class MainWindow:
             return
         root = YMenuItem("message", is_menu=True)
         actions = {}
-        actions[id(root.addItem("&Open in a window", icon_name="window-new"))] = \
+        actions[id(root.addItem("Open in a window", icon_name="window-new"))] = \
             lambda: self.message_dialog(mid)
-        sub = root.addMenu("&Reply to", icon_name="mail-reply-sender")
+        sub = root.addMenu("Reply to", icon_name="mail-reply-sender")
         to_list = bool(self.vm.list_address(mid))
         for kind, label, icon, usable in (
-                ("reply", "&Sender", "mail-reply-sender", True),
-                ("replyall", "&All", "mail-reply-all", True),
-                ("replylist", "Mailing &list", "mail-reply-list", to_list)):
+                ("reply", "Sender", "mail-reply-sender", True),
+                ("replyall", "All", "mail-reply-all", True),
+                ("replylist", "Mailing list", "mail-reply-list", to_list)):
             item = sub.addItem(label, icon_name=icon)
             if usable:
                 actions[id(item)] = lambda kind=kind: self.act_compose(kind, mid)
             else:           # not list mail, or the list takes no posts
                 item.setEnabled(False)
-        for verb, label, icon in (("move", "&Move to", "go-jump"),
-                                  ("copy", "&Copy to", "edit-copy")):
+        for verb, label, icon in (("move", "Move to", "go-jump"),
+                                  ("copy", "Copy to", "edit-copy")):
             sub = root.addMenu(label, icon_name=icon)
             targets = self.vm.folder_targets(mid, verb)
             for fid, path in targets:
@@ -1427,11 +1456,13 @@ class MainWindow:
                     lambda verb=verb, fid=fid: self.act_on_message(verb, mid, fid)
             if not targets:
                 sub.addItem("(no other folder)").setEnabled(False)
-        edit = "&Edit draft" if self.vm.is_draft(mid) else "&Edit as new"
+        edit = "Edit draft" if self.vm.is_draft(mid) else "Edit as new"
         actions[id(root.addItem(edit, icon_name="document-edit"))] = \
             lambda: self.act_compose("edit", mid)
         root.addSeparator()
-        actions[id(root.addItem("&Delete", icon_name="edit-delete"))] = \
+        actions[id(root.addItem("Mark as spam", icon_name="mail-mark-junk"))] = \
+            lambda: self.act_on_message("spam", mid)
+        actions[id(root.addItem("Delete", icon_name="edit-delete"))] = \
             lambda: self.act_on_message("delete", mid)
         self.ctx_root, self.ctx_actions, self.ctx_message = root, actions, mid
         if not self.ui.app().openContextMenu(root):
@@ -1533,7 +1564,7 @@ class MainWindow:
                        for a in senders]
         cmb_from = None
         if len(senders) > 1 and any(a.name == account_name for a in senders):
-            cmb_from = f.createComboBox(box, "&From")
+            cmb_from = f.createComboBox(box, "From")
             cmb_from.addItems([YItem(label, selected=(a.name == account_name))
                                for a, label in zip(senders, from_labels)])
         else:
@@ -1560,20 +1591,20 @@ class MainWindow:
         attach_label = f.createLabel(box, attached())
         prefs = self.preferences()
         delay_row = f.createHBox(box)
-        chk_delay = f.createCheckBox(delay_row, "&Hold before sending",
+        chk_delay = f.createCheckBox(delay_row, "Hold before sending",
                                      prefs.delay_send)
         delay_secs = f.createIntField(delay_row, "Hold for (seconds)", 0, MAX_SEND_DELAY,
                                       prefs.send_delay)
         f.createHStretch(delay_row)
         error = f.createLabel(box, "")
         row = f.createHBox(box)
-        b_attach = f.createPushButton(row, "&Attach...")
-        b_detach = f.createPushButton(row, "&Remove attachment...")
+        b_attach = f.createPushButton(row, "Attach...")
+        b_detach = f.createPushButton(row, "Remove attachment...")
         b_detach.setEnabled(bool(draft.attachments))
         f.createHStretch(row)
-        b_draft = f.createPushButton(row, "Save &draft")
-        b_send = f.createPushButton(row, "&Send")
-        b_cancel = f.createPushButton(row, "&Cancel")
+        b_draft = f.createPushButton(row, "Save draft")
+        b_send = f.createPushButton(row, "Send")
+        b_cancel = f.createPushButton(row, "Cancel")
 
         def split(text):
             return [p.strip() for p in text.split(",") if p.strip()]
@@ -1600,7 +1631,7 @@ class MainWindow:
             when something was typed or attached since the window opened."""
             return typed() == opened_with or bool(self._popup(
                 "Discard this message?\nWhat you wrote is lost.",
-                "&Discard", "&Keep editing"))
+                "Discard", "Keep editing"))
 
         queued = None
         while True:
@@ -1631,7 +1662,7 @@ class MainWindow:
             elif w == b_detach:
                 names = attachment_names()
                 which = 0 if len(names) == 1 else self.choose_folder(
-                    "Remove which attachment", "&Remove", list(enumerate(names)))
+                    "Remove which attachment", "Remove", list(enumerate(names)))
                 if which is not None and names:
                     del draft.attachments[which]
                     attach_label.setText(attached())
@@ -1673,35 +1704,35 @@ class MainWindow:
         dlg = f.createPopupDialog()
         box = f.createVBox(dlg)
         f.createLabel(box, "Sending")
-        chk = f.createCheckBox(box, "&Hold every new message before sending it",
+        chk = f.createCheckBox(box, "Hold every new message before sending it",
                                prefs.delay_send)
         secs = f.createIntField(box, "Hold for (seconds)", 0, MAX_SEND_DELAY,
                                 prefs.send_delay)
         f.createLabel(box, "While a message is held, Compose > Outbox can cancel it.")
         from manatools.aui.yui_common import YItem
         f.createLabel(box, "Sync")
-        after = f.createComboBox(box, "&After a change to a message (read, flag, "
+        after = f.createComboBox(box, "After a change to a message (read, flag, "
                                  "move, delete)")
         after.addItems([YItem(label, selected=(value == prefs.sync_after_change))
                         for value, label in self.SYNC_AFTER_LABELS])
-        every = f.createIntField(box, "Check all folders for new mail &every "
+        every = f.createIntField(box, "Check all folders for new mail every "
                                  "(minutes, 0 = never)", 0, MAX_SYNC_EVERY,
                                  prefs.sync_every)
         f.createLabel(box, "File > Sync now always syncs everything.")
         f.createLabel(box, "Remote content")
         allowed = len(self.vm._remote_senders())
         chk_forget = f.createCheckBox(
-            box, "&Forget the %d sender(s) whose remote content is always "
+            box, "Forget the %d sender(s) whose remote content is always "
                  "loaded" % allowed, False)
         chk_forget.setEnabled(bool(allowed))
         f.createLabel(box, "Log")
-        level = f.createComboBox(box, "Log &level")
+        level = f.createComboBox(box, "Log level")
         level.addItems([YItem(x, selected=(x == prefs.log_level)) for x in LOG_LEVELS])
         error = f.createLabel(box, "")
         row = f.createHBox(box)
         f.createHStretch(row)
-        b_ok = f.createPushButton(row, "&OK")
-        b_cancel = f.createPushButton(row, "&Cancel")
+        b_ok = f.createPushButton(row, "OK")
+        b_cancel = f.createPushButton(row, "Cancel")
         while True:
             ev = dlg.waitForEvent()
             if ev.eventType() == yui.YEventType.CancelEvent:
@@ -1771,11 +1802,11 @@ class MainWindow:
         table.setStretchable(yui.YUIDimension.YD_VERT, True)
         table.setStretchable(yui.YUIDimension.YD_HORIZ, True)
         row = f.createHBox(box)
-        b_now = f.createPushButton(row, "Send &now / retry")
-        b_edit = f.createPushButton(row, "&Edit...")
-        b_drop = f.createPushButton(row, "&Cancel sending")
+        b_now = f.createPushButton(row, "Send now / retry")
+        b_edit = f.createPushButton(row, "Edit...")
+        b_drop = f.createPushButton(row, "Cancel sending")
         f.createHStretch(row)
-        b_close = f.createPushButton(row, "C&lose")
+        b_close = f.createPushButton(row, "Close")
 
         last = []
 
@@ -1825,13 +1856,13 @@ class MainWindow:
                     except KeyError:
                         self._popup("This message is being sent right now, or "
                                     "was sent already: it cannot be edited any "
-                                    "more.", "&OK", cancel=None)
+                                    "more.", "OK", cancel=None)
                 elif w == b_drop and self._popup(
-                        "Discard this message? It will not be sent.", "&Discard"):
+                        "Discard this message? It will not be sent.", "Discard"):
                     if not self.vm.outbox_cancel(oid):
                         # said plainly: "it will not be sent" would be a lie
                         self._popup("Too late: this message is being sent "
-                                    "right now, or was sent already.", "&OK",
+                                    "right now, or was sent already.", "OK",
                                     cancel=None)
             except KeyError:
                 pass                    # sent meanwhile by a running sync
@@ -2024,13 +2055,15 @@ class MainWindow:
             elif item is self.mi_search:
                 text = self._popup("Search all mail\nWords in the subject, the "
                                    "sender, the recipients or the text.",
-                                   "&Search", label="Search for")
+                                   "Search", label="Search for")
                 if text and text.strip():
                     self.show_search(text.strip())
             elif item is self.mi_move:
                 self.move_or_copy("move")
             elif item is self.mi_copy:
                 self.move_or_copy("copy")
+            elif item is self.mi_spam:
+                self.act_on_message("spam")
             elif item is self.mi_delete:
                 self.act_on_message("delete")
             elif item is self.mi_new:
@@ -2074,6 +2107,8 @@ class MainWindow:
                     allow = self.view.allowRemote()
                     self.view.setHtml(self.vm.body_for_view(self.current_rendered))
                     self.view.setAllowRemote(allow)
+            elif w in self.quick:
+                self.quick_action(self.quick[w])
             elif w == self.btn_older:
                 self.load_older()
             elif w == self.btn_att_save:
@@ -2094,10 +2129,49 @@ class MainWindow:
                 self.open_link(self.view.lastActivatedUrl())
         return True
 
+    def quick_action(self, action):
+        """A quick bar button was pressed."""
+        if action == "new":
+            self.act_compose("new")
+        elif action == "reply":
+            self.act_compose("reply")
+        elif action == "sync":
+            if self.runner.running:
+                self.set_status("a sync is already running")
+            else:
+                self.start_sync()
+        elif action == "newlocal":
+            self.act_new_local_archive()
+        else:                       # spam, delete
+            self.act_on_message(action)
+
+    def _big_icons(self):
+        """Give the quick bar buttons icons of QUICK_ICON pixels.
+
+        manatools has no call for the icon size, so this reaches the toolkit
+        widget, and only once the window is open (it does not exist before).
+        Where that fails (web, ncurses) the buttons keep the default size."""
+        for btn in self.quick:
+            try:
+                w = getattr(btn, "_backend_widget", None)
+                if hasattr(w, "setIconSize"):               # Qt
+                    w.setIconSize(type(w.iconSize())(QUICK_ICON, QUICK_ICON))
+                elif hasattr(w, "get_child"):               # GTK: box of image, label
+                    img = w.get_child().get_first_child()
+                    if hasattr(img, "set_pixel_size"):
+                        # asked from the theme again: the first one was
+                        # loaded small and would only be stretched
+                        img.set_from_icon_name(btn._icon_name)
+                        img.set_pixel_size(QUICK_ICON)
+            except Exception:
+                _log.debug("quick bar: icon size not set", exc_info=True)
+                return
+
     def run(self):
         self.dlg.open()
+        self._big_icons()
         _log.info("main window opened")
-        if wire_trace() and not self._popup(TRACE_WARNING, "&Continue", "&Quit"):
+        if wire_trace() and not self._popup(TRACE_WARNING, "Continue", "Quit"):
             self.dlg.destroy()
             self.temp.cleanup()
             return
@@ -2180,12 +2254,12 @@ class MainWindowPrompt:
         f.createLabel(box, "cyletter keeps your mail in one encrypted file. "
                            "Choose its passphrase.")
         f.createLabel(box, "There is no way to recover a forgotten passphrase.")
-        first = f.createInputField(box, "&Passphrase", password_mode=True)
-        second = f.createInputField(box, "&Repeat it", password_mode=True)
+        first = f.createInputField(box, "Passphrase", password_mode=True)
+        second = f.createInputField(box, "Repeat it", password_mode=True)
         hint = f.createLabel(box, "")
         row = f.createHBox(box)
-        ok = f.createPushButton(row, "Cr&eate")
-        cancel = f.createPushButton(row, "&Quit")
+        ok = f.createPushButton(row, "Create")
+        cancel = f.createPushButton(row, "Quit")
         ok.setDefault(True)
         value = None
         while True:
@@ -2213,8 +2287,8 @@ class MainWindowPrompt:
         hint = f.createLabel(box, error or "")
         field = f.createInputField(box, "Passphrase", password_mode=True)
         row = f.createHBox(box)
-        ok = f.createPushButton(row, "&OK")
-        cancel = f.createPushButton(row, "&Cancel")
+        ok = f.createPushButton(row, "OK")
+        cancel = f.createPushButton(row, "Cancel")
         # Enter unlocks: the first window must not need the mouse. Through the
         # button, not dlg.setDefaultButton(): the web backend only marks the
         # button (and so binds Enter) from setDefault().

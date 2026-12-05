@@ -251,6 +251,19 @@ def _run_child(tmp_path, code):
         env=env, capture_output=True, text=True, timeout=60)
 
 
+def test_a_library_basicconfig_does_not_put_the_log_on_stderr(tmp_path):
+    # dbus-python calls logging.basicConfig() when KWallet introspection
+    # fails; the log then scribbled over the ncurses screen.
+    r = _run_child(tmp_path,
+                   "import logging\n"
+                   "logging.basicConfig()\n"
+                   "logging.getLogger('cyletter.app.gui').info('window opened')\n"
+                   "logging.getLogger('dbus.proxies').error('Introspect error')\n")
+    assert r.returncode == 0
+    assert r.stderr == ""
+    assert "window opened" in (tmp_path / "logs" / "cyletter.log").read_text()
+
+
 def test_main_thread_exception_is_logged(tmp_path):
     r = _run_child(tmp_path, "raise LookupError('top level')\n")
     assert r.returncode == 1

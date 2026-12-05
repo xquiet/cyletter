@@ -289,6 +289,29 @@ def test_delete_is_final_only_without_a_way_back(tmp_path):
         assert vm.delete_is_final(m2)               # a local message
 
 
+def test_mark_spam_moves_server_mail_to_junk(tmp_path):
+    from cyletter.core.sync.actions import ActionError
+    with Archive.create(tmp_path / "s.cyletter", "pw") as a:
+        acc = a.add_account("srv", "imap")
+        inbox = a.add_folder(acc, "INBOX", remote_name="INBOX")
+        loc = a.add_folder(a.add_account("Mine", "local"), "Kept")
+        m1 = a.add_message(inbox, mail(1), uid=1)
+        m2 = a.add_message(loc, mail(2))
+        vm = MailViewModel(a)
+        with pytest.raises(ActionError, match="no Junk folder"):
+            vm.mark_spam(m1)
+        junk = a.add_folder(acc, "Junk", special_use="junk", remote_name="Junk")
+        with pytest.raises(ActionError, match="on a server"):
+            vm.mark_spam(m2)                        # a local message
+        vm.mark_spam(m1)
+        # the row goes; the next sync brings it back inside Junk
+        assert a.message_location(m1) is None
+        assert vm.pending_changes() == 1            # the move is queued
+        m3 = a.add_message(junk, mail(3), uid=1)
+        with pytest.raises(ActionError, match="already"):
+            vm.mark_spam(m3)
+
+
 def test_new_passphrase_must_be_given_twice_alike():
     from cyletter.app.viewmodel import new_passphrase_problem
     assert "Enter" in new_passphrase_problem("", "")

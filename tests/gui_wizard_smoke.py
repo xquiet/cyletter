@@ -119,9 +119,9 @@ def main():
 
     # 1. validation: empty form is refused with a sentence, then cancel
     def empty(dlg):
-        yield press(dlg, "&Add")
+        yield press(dlg, "Add")
         errors.append(labels_text(dlg))
-        yield press(dlg, "&Cancel")
+        yield press(dlg, "Cancel")
     scripts.append(empty)
     win.act_add_account()
     check("empty form refused with a message", "valid e-mail" in errors[0], errors)
@@ -130,10 +130,10 @@ def main():
     # 2. detect fills servers from a Gmail address and switches to Google
     def detect(dlg):
         fill(dlg, "E-mail address", "me@gmail.com")
-        yield press(dlg, "&Guess servers")
+        yield press(dlg, "Guess servers")
         errors.append((find(dlg, "IMAP server").value(), find(dlg, "SMTP server").value(),
                        find(dlg, "Sign in with").value()))
-        yield press(dlg, "&Cancel")
+        yield press(dlg, "Cancel")
     scripts.append(detect)
     win.act_add_account()
     check("detect: gmail servers and Google sign-in",
@@ -151,12 +151,12 @@ def main():
 
     def wrong(dlg):
         server_fields(dlg, "nope")
-        yield press(dlg, "&Add")
+        yield press(dlg, "Add")
 
     def retry(dlg):
         errors.append(labels_text(dlg))
         server_fields(dlg, "pw")
-        yield press(dlg, "&Add")
+        yield press(dlg, "Add")
     scripts.extend([wrong, lambda d: iter(()), retry])   # 2nd popup = "testing" box
     win.act_add_account()
     check("wrong password reported", "connection test failed" in errors[-1], errors[-1])
@@ -186,7 +186,7 @@ def main():
     accountsetup.to_config = lambda f: win_cfg["cfg"]
     try:
         def oauth_dialog(dlg):
-            yield press(dlg, "&Add")
+            yield press(dlg, "Add")
         scripts.extend([oauth_dialog, lambda d: iter(()), lambda d: iter(())])
         win.act_add_account()
     finally:

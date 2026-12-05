@@ -480,6 +480,36 @@ def test_keyring_unavailable_when_every_backend_fails():
     store.delete("archive")
 
 
+def test_keyring_reads_a_secret_stored_under_the_old_name():
+    backend = FakeBackend()
+    backend.d[("espedy", "imap:a")] = "pw"
+    store = KeyringStore(FakeChain(backend))
+    assert store.get("imap:a") == "pw"
+    assert backend.d[("cyletter", "imap:a")] == "pw"  # copied over
+    store.set("imap:a", "new")
+    assert store.get("imap:a") == "new"  # the new name wins
+    store.delete("imap:a")
+    assert store.get("imap:a") is None  # the old entry does not come back
+    assert backend.d == {}
+
+
+def test_keyring_asks_a_broken_backend_only_once():
+    class Counting(FakeBackend):
+        calls = 0
+
+        def _check(self):
+            self.calls += 1
+            super()._check()
+
+    broken = Counting(broken=True)
+    store = KeyringStore(FakeChain(broken, FakeBackend()))
+    store.get("archive")
+    calls = broken.calls
+    store.get("archive")
+    store.set("archive", "pw")
+    assert broken.calls == calls
+
+
 def test_one_failing_account_does_not_stop_the_others(env, monkeypatch, capsys):
     run, lines, home = env
     secrets = MemoryStore()

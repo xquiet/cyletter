@@ -177,6 +177,20 @@ def delete_message(archive, message_id) -> str:
     return "deleted"
 
 
+def mark_junk(archive, message_id):
+    """Move a server message to the Junk folder of its account. The move is
+    what tells the server it is spam; no flag is set."""
+    folder_id, uid, _flags, info = _locate(archive, message_id)
+    if info["kind"] != "imap" or uid is None:
+        raise ActionError("only mail on a server can be marked as spam")
+    junk = archive.special_folder(info["account_id"], "junk")
+    if junk is None:
+        raise ActionError("this account has no Junk folder")
+    if junk == folder_id:
+        raise ActionError("this message is already in the Junk folder")
+    move_message(archive, message_id, junk)
+
+
 DRAFT_FLAGS = ("\\Draft", "\\Seen")
 
 

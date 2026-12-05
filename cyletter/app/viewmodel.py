@@ -266,6 +266,11 @@ class MailViewModel:
         self._writable(message_id)
         return actions.delete_message(self.archive, message_id)
 
+    def mark_spam(self, message_id):
+        """Move the message to the Junk folder of its account."""
+        self._writable(message_id)
+        actions.mark_junk(self.archive, message_id)
+
     def delete_is_final(self, message_id) -> bool:
         """Deleting this message cannot be undone: it is not moved to a
         Trash folder (it is in the Trash already, the account has none, or

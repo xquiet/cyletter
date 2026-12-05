@@ -84,9 +84,9 @@ def context_menu_checks(win, arch, inbox):
     check("context menu opened", len(menus) == 1)
     top = [c.label() for c in menus[0]._children if not c.isSeparator()]
     check("context menu entries",
-          top == ["&Open in a window", "&Reply to", "&Move to", "&Copy to",
-                  "&Edit as new", "&Delete"], top)
-    window, reply, move, copy, _edit, delete = [
+          top == ["Open in a window", "Reply to", "Move to", "Copy to",
+                  "Edit as new", "Mark as spam", "Delete"], top)
+    window, reply, move, copy, _edit, _spam, delete = [
         c for c in menus[0]._children if not c.isSeparator()]
     shown = []
     win.message_dialog = shown.append
@@ -106,11 +106,11 @@ def context_menu_checks(win, arch, inbox):
           "select a message" in win.status.text(), win.status.text())
     win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
     menus.pop(0)
-    window, reply, move, copy, _edit, delete = [
+    window, reply, move, copy, _edit, _spam, delete = [
         c for c in menus[0]._children if not c.isSeparator()]
     labels = [(c.label(), c.enabled()) for c in reply._children]
     check("reply to: sender, all, list (off: not list mail)",
-          labels == [("&Sender", True), ("&All", True), ("Mailing &list", False)],
+          labels == [("Sender", True), ("All", True), ("Mailing list", False)],
           labels)
     composed = []
     real_compose = win.act_compose
@@ -118,7 +118,7 @@ def context_menu_checks(win, arch, inbox):
     win.handle(pick(reply._children[1]))
     win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
     menus.pop(0)
-    window, reply, move, copy, _edit, delete = [
+    window, reply, move, copy, _edit, _spam, delete = [
         c for c in menus[0]._children if not c.isSeparator()]
     win.handle(pick(reply._children[2]))          # disabled: no action behind it
     check("reply to all from the menu", composed == [("replyall", target)], composed)
@@ -126,7 +126,7 @@ def context_menu_checks(win, arch, inbox):
     win.vm.list_address = lambda mid: "list@x.org"
     win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
     menus.pop(0)
-    window, reply, move, copy, _edit, delete = [
+    window, reply, move, copy, _edit, _spam, delete = [
         c for c in menus[0]._children if not c.isSeparator()]
     check("list mail: reply to the list offered", reply._children[2].enabled())
     win.handle(pick(reply._children[2]))
@@ -136,7 +136,7 @@ def context_menu_checks(win, arch, inbox):
     win.act_compose = real_compose
     win.handle(widget_ev(yui.YEventReason.ContextMenuActivated))
     menus.pop(0)
-    window, reply, move, copy, _edit, delete = [
+    window, reply, move, copy, _edit, _spam, delete = [
         c for c in menus[0]._children if not c.isSeparator()]
     labels = [c.label() for c in move._children]
     check("move targets are safe labels", labels == ["Drafts", "R&&D ‹b›"], labels)
@@ -361,33 +361,33 @@ def more_local_checks(win, arch, inbox, out, node_item, pick, answers, asked):
     check("tree asks for context menus", win.tree.notifyContextMenu())
     entries = tree_menu(node_item(lambda n: n.kind == "imap" and n.folder_id is None))
     check("account menu", list(entries) == [
-        "New local &archive...", "&Import from a file...",
-        "&Open archive file (read-only)..."], list(entries))
+        "New local archive...", "Import from a file...",
+        "Open archive file (read-only)..."], list(entries))
     entries = tree_menu(node_item(lambda n: n.kind == "local" and n.folder_id is None
                                   and n.label == "Keep"))
     check("local archive menu", list(entries) == [
-        "New &folder...", "&Rename...", "&Export to a file...", "&Delete..."],
+        "New folder...", "Rename...", "Export to a file...", "Delete..."],
         list(entries))
     answers[:] = ["bad/name"]
-    win.handle(pick(entries["&Rename..."]))
+    win.handle(pick(entries["Rename..."]))
     check("unsafe new name refused", "cannot rename" in win.status.text(),
           win.status.text())
     entries = tree_menu(node_item(lambda n: n.label == "Keep"))
     answers[:] = ["home"]
-    win.handle(pick(entries["&Rename..."]))
+    win.handle(pick(entries["Rename..."]))
     check("archive cannot take an account's name", "cannot rename" in
           win.status.text(), win.status.text())
     entries = tree_menu(node_item(lambda n: n.label == "Keep"))
     answers[:] = ["Kept"]
-    win.handle(pick(entries["&Rename..."]))
+    win.handle(pick(entries["Rename..."]))
     roots = [n.label for n in win.vm.folder_tree()]
     check("archive renamed from the tree menu", roots == ["home", "Kept", "Back"]
           and win.ctx_actions == {}, roots)
     entries = tree_menu(win.tree_items[saved])
     check("local folder menu", list(entries) == [
-        "New &folder...", "&Rename...", "&Delete..."], list(entries))
+        "New folder...", "Rename...", "Delete..."], list(entries))
     answers[:] = ["Stored"]
-    win.handle(pick(entries["&Rename..."]))
+    win.handle(pick(entries["Rename..."]))
     check("folder renamed", arch.folder_info(saved)["name"] == "Stored"
           and win.tree_items[saved].label() == "Stored", win.status.text())
 
@@ -454,7 +454,7 @@ def more_local_checks(win, arch, inbox, out, node_item, pick, answers, asked):
     check("attached mail copies into a local archive",
           arch.folder_signature(dest)[0] == count + 1, win.status.text())
     entries = tree_menu(win.tree_items[att_fid])      # the tree was redrawn
-    check("attached menu only closes", list(entries) == ["&Close archive file"],
+    check("attached menu only closes", list(entries) == ["Close archive file"],
           list(entries))
     for item in (win.mi_newfolder, win.mi_rename, win.mi_dellocal, win.mi_export):
         answers[:] = ["X", True]
@@ -463,7 +463,7 @@ def more_local_checks(win, arch, inbox, out, node_item, pick, answers, asked):
     check("local actions refuse an attached file", out.read_bytes() == before
           and len(arch.accounts()) == 2)
     entries = tree_menu(win.tree_items[att_fid])
-    win.handle(pick(entries["&Close archive file"]))
+    win.handle(pick(entries["Close archive file"]))
     check("closing the file takes it off the screen", not win.vm.attached
           and win.current_folder is None and len(win.table._rows) == 0
           and [n.label for n in win.vm.folder_tree()] == ["home", "Back"])

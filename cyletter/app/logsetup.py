@@ -233,6 +233,13 @@ def setup_logging(paths, level="INFO", console=False, max_bytes=MAX_BYTES,
         h.close()
     _handlers.clear()
     set_level(level)
+    # Libraries call logging.basicConfig() on their own (dbus-python does on
+    # an introspection error), which puts a stderr handler on the root logger
+    # and with it every cyletter record on the terminal: across the ncurses
+    # screen, among other things. A root logger that has a handler is left
+    # alone by basicConfig().
+    if not logging.getLogger().handlers:
+        logging.getLogger().addHandler(logging.NullHandler())
     if trace is None:
         trace = os.environ.get(TRACE_ENV, "") not in ("", "0")
     # The trace is DEBUG on its own logger, so --log-level DEBUG alone keeps it off.

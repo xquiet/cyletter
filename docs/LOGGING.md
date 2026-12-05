@@ -47,6 +47,10 @@ hostile server or mail text forge or corrupt log lines.
 - One process writes at a time in practice. CLI and GUI running together on
   one profile can both append; rotation races are acceptable (documented).
 - Opt-in console mirror: `-v/--verbose` on the CLI logs to stderr too.
+- Nothing else reaches stderr: `setup_logging` gives the Python root logger a
+  `NullHandler`, so a library calling `logging.basicConfig()` (dbus-python does,
+  on a KWallet introspection error) cannot mirror the log onto the terminal,
+  where it would be drawn across the ncurses screen.
 
 ## 3. Levels and switches
 
