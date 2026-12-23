@@ -22,6 +22,18 @@ OAuth2 (Gmail, Microsoft 365): register your own client id, then
 
 Licence: GPL-3.0-or-later (see `LICENSE`).
 
+## AI disclosure
+
+cyletter is developed with AI assistance. A portion of the code, tests and
+documentation was written with Anthropic's Claude, working through Claude
+Code under the maintainer's direction.
+
+The maintainer sets the design (see [`docs/SPEC.md`](docs/SPEC.md)), reviews
+every change before it is committed, and is responsible for what ships.
+
+Contributions written with AI tools are welcome under the same rules as any
+other: you must understand the change and have tested it.
+
 ## Try it (development)
 
 ```
