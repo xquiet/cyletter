@@ -20,6 +20,8 @@ OAuth2 (Gmail, Microsoft 365): register your own client id, then
 `python -m cyletter account add me --user me@gmail.com --email me@gmail.com --auth oauth2 --oauth-provider google --oauth-client-id ID`
 (opens the browser; `cyletter account reauth me` signs in again). See `docs/SECURITY_AND_PERFORMANCE.md`.
 
+Copyright © 2026 Matteo Pasotti <xquiet@coriolite.com>
+
 Licence: GPL-3.0-or-later (see `LICENSE`).
 
 ## AI disclosure
