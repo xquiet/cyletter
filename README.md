@@ -1,10 +1,10 @@
-# cyletter
+# <img src="cyletter/app/icons/cyletter.svg" width="48" align="top"> cyletter
 
 A classic mail client: simple, working, to read and write mail, security oriented.
 IMAP and SMTP over TLS, an encrypted local archive, no groupware suite and no
 browser engine in the core.
 
-Target: Mageia Linux first. Python + python-manatools. Core library separate
+Target: Linux first. Python + python-manatools. Core library separate
 from GUI.
 
 Status: early development. Working: encrypted archive, IMAP sync (QRESYNC/CONDSTORE),

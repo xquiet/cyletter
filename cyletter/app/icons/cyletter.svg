@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- cyletter application icon: a classic envelope with a padlock. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdfdfd"/>
+      <stop offset="1" stop-color="#e8edf6"/>
+    </linearGradient>
+    <linearGradient id="flap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b76d2"/>
+      <stop offset="1" stop-color="#2060c0"/>
+    </linearGradient>
+    <linearGradient id="lockbody" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4b740"/>
+      <stop offset="1" stop-color="#e09b1a"/>
+    </linearGradient>
+  </defs>
+
+  <!-- envelope body -->
+  <rect x="8" y="30" width="112" height="76" rx="8" fill="url(#paper)"
+        stroke="#1c4e9c" stroke-width="4"/>
+
+  <!-- bottom fold lines -->
+  <path d="M12 100 L50 68 M116 100 L78 68" fill="none"
+        stroke="#1c4e9c" stroke-width="3" stroke-linecap="round" opacity="0.35"/>
+
+  <!-- top flap -->
+  <path d="M10 36 L64 78 L118 36 L118 34 Q118 30 112 30 L16 30 Q10 30 10 34 Z"
+        fill="url(#flap)"/>
+  <path d="M10 34 L64 76 L118 34" fill="none"
+        stroke="#1c4e9c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+
+  <!-- padlock -->
+  <g transform="translate(64 86)">
+    <circle r="27" fill="#fdfdfd" opacity="0.85"/>
+    <path d="M-10 -4 v-7 a10 10 0 0 1 20 0 v7" fill="none"
+          stroke="#5c5c66" stroke-width="7" stroke-linecap="round"/>
+    <rect x="-16" y="-5" width="32" height="26" rx="5" fill="url(#lockbody)"
+          stroke="#8a6410" stroke-width="2.5"/>
+    <circle cy="6" r="4" fill="#7a5a10"/>
+    <rect x="-2" y="6" width="4" height="8" rx="2" fill="#7a5a10"/>
+  </g>
+</svg>

@@ -29,6 +29,8 @@ from .viewmodel import (SLOT, EventGuard, LoopThread, MailViewModel, SyncRunner,
 
 _log = logging.getLogger(__name__)
 
+ICON = os.path.join(os.path.dirname(__file__), "icons", "cyletter.png")
+
 LIVE_REFRESH = 1.5      # seconds between list redraws while a sync runs
 
 SAVED_DRAFT = -1        # _compose_dialog: kept in Drafts instead of queued
@@ -101,6 +103,8 @@ class MainWindow:
     def _build(self):
         yui, f = self.yui, self.factory
         self.ui.app().setApplicationTitle("cyletter")
+        if os.path.isfile(ICON):
+            self.ui.app().setApplicationIcon(ICON)
         self.dlg = f.createMainDialog()
         root = f.createVBox(self.dlg)
 
